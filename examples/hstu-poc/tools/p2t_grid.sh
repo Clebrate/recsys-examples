@@ -3,6 +3,8 @@
 # basic implementation. Host clock (request issued -> output seen), isolated requests, one CUDA graph per cell.
 #   tools/p2t_grid.sh JOB small|full "verbs.b.5a raw.t.fused ..."     (one process per mode on GPU 0 / NIC 0)
 #   tools/p2t_grid.sh JOB small|full recompute                        (recompute + local on GPU 7 of node A)
+# P2T_OUT: output directory (default results/p2t); P2T_RECOMPUTE_GPU: node A's GPU for recompute (default 7);
+# P2T_PAIR_LOCAL="mode ...": these modes also measure the local hit in their process, per cell before the mode.
 # mode = transport.level.variant: transport verbs|raw|gdaki|proxy; level b (basic), b2 (basic again: run-to-run
 # noise), t (--tuned: every option), zc (GDAKI zero-copy descriptor only), spin (verbs spinning worker only),
 # ac (GIN adaptive contexts only); variant 5a|pdl|pdl_early|fused|tile (P4 wait variants; tile = per-tile waits on
@@ -30,7 +32,7 @@ run() { echo "== $* $(date +%T)"; timeout 5400 "$@" 2>&1 | grep -v -E "$F" | gre
 for m in $MODES; do
   for c in "${CELLS[@]}"; do
     if [ "$m" = recompute ]; then
-      run $S -j $J -1 -e HPOC_LOCAL_OFFSET=7 -e OMP_NUM_THREADS=16 -e HPOC_ATTN_BUILD_DIR=$AB -- python bench/grid.py --modes recompute,local \
+      run $S -j $J -1 -e HPOC_LOCAL_OFFSET=${P2T_RECOMPUTE_GPU:-7} -e OMP_NUM_THREADS=16 -e HPOC_ATTN_BUILD_DIR=$AB -- python bench/grid.py --modes recompute,local \
           $c $COMMON --mem-gb 76 --out $R/${GRIDN}_recompute --tag p2t-$GRIDN
       continue
     fi
@@ -41,8 +43,9 @@ for m in $MODES; do
     case $LV in t) O="--tuned" ;; zc) O="--zc" ;; spin) O="--spin" ;; ac) O="--adapt-ctx" ;;
       t2) O="--tuned"; X=(-e HPOC_SPLIT_POST=1 -e HPOC_RELAY=2 -e HPOC_RAW_POST=2) ;;
       pl) O="--tuned"; X=(-e HPOC_RAW_POST=2 -e HPOC_RAW_PRELAUNCH=1) ;; *) O="" ;; esac   # pl: raw GDAKI v3
+    MD=$m; case " ${P2T_PAIR_LOCAL:-} " in *" $m "*) MD=local,$m ;; esac
     run $S -j $J -n 1 -e NCCL_RMA_DISABLE=1 -e OMP_NUM_THREADS=16 -e HPOC_ATTN_BUILD_DIR=$AB "${E[@]}" "${X[@]}" -- python bench/p2.py $TR --label $m \
-        --modes $m --p4 $V $O $c $COMMON $POOL --out $R/${GRIDN}_$m --tag p2t-$GRIDN
+        --modes $MD --p4 $V $O $c $COMMON $POOL --out $R/${GRIDN}_$m --tag p2t-$GRIDN
   done
 done
 echo "== p2t $GRIDN done: $MODES $(date +%T)"

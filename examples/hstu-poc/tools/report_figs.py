@@ -80,7 +80,7 @@ def main():
     axes[0][0].set_ylabel("request latency ÷ B (ms per user)", color=INK2, fontsize=8.5)
     h, l = axes[0][0].get_legend_handles_labels()
     fig.legend(h, l, loc="upper left", ncol=3, frameon=False, fontsize=8, labelcolor=INK, bbox_to_anchor=(0.01, 1.12))
-    fig.suptitle("Cost of one user's request: recompute the history vs fetch its K/V (fastest transport), 256 candidates",
+    fig.suptitle("Cost of one user's request: recompute the history vs fetch its K/V (fastest implementation per point), 256 candidates",
                  color=INK, fontsize=10, y=1.17, x=0.01, ha="left")
     fig.savefig(a.cost, bbox_inches="tight", facecolor=SURFACE)
     print("wrote", a.cost)

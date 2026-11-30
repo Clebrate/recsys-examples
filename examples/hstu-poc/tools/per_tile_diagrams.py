@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Sequence diagrams of the per-tile fetch, for docs/per-tile-walkthrough.md (schematic, not measured):
-  per-tile-verbs.png  CPU verbs v2: split posting (HPOC_SPLIT_POST=1), relay v2 (HPOC_RELAY=2)
-  per-tile-raw.png    raw GDAKI v3: post kernel in its own graph (HPOC_RAW_POST=2, HPOC_RAW_PRELAUNCH=1)
+  per-tile-verbs.png  CPU verbs: split posting (HPOC_SPLIT_POST=1), one-read relay (HPOC_RELAY=2)
+  per-tile-raw.png    raw GDAKI: post kernel in its own graph (HPOC_RAW_POST=2, HPOC_RAW_PRELAUNCH=1)
 One column per thing that runs code, time flowing down (not to scale), numbered boxes in step order with each step's
 call or kernel, key lines and file:line in examples/hstu-poc. The line numbers are looked up in the source when the
 figure is drawn (patterns as in doc_anchors.py: "pattern" or "after>>pattern"), and the drawing is checked for text
@@ -205,8 +205,8 @@ def verbs():
     marks = dict(inl=("verbs_kv.cpp", "void VerbsKV::post_reads_tiled(>>if (p_->inline_post"),
                  rj=("verbs_kv.cpp", "if (!j.posted) post_job(p, j);"),
                  r1=("kvutil.cu", "__global__ void relay_tiles_kernel("))
-    S = Seq("CPU verbs v2: how one request's history K/V is fetched with per-tile waits",
-            "Split posting (HPOC_SPLIT_POST=1) and relay v2 (HPOC_RELAY=2); 4 QPs, a spinning worker and inline "
+    S = Seq("CPU verbs: how one request's history K/V is fetched with per-tile waits",
+            "Split posting (HPOC_SPLIT_POST=1) and the one-read relay (HPOC_RELAY=2); 4 QPs, a spinning worker and inline "
             "posting* (--tuned)", lanes, groups, marks)
     S.box(1, 0, "pre_replay(i) → _post_now()", [
         "cur = i % 8; seq += 1     # user set, tag",
@@ -306,8 +306,8 @@ def verbs():
     S.bottom = bottom_box(3, 7)
     S.notes = ["* Inline posting: the request thread posts only while the worker is idle (verbs_kv.cpp:@inl); "
                "otherwise the worker posts the whole job in run_job (:@rj).",
-               "v1 posts every layer before the launch (first_layers = 0) and uses relay v1 (relay_tiles_kernel, "
-               "kvutil.cu:@r1), which also reads the worker's per-layer flags.",
+               "Without split posting every layer is posted before the launch (first_layers = 0); the default relay "
+               "(relay_tiles_kernel, kvutil.cu:@r1) also reads the worker's per-layer flags.",
                NOTE_REFS]
     return S
 
@@ -319,8 +319,8 @@ def raw():
     groups = [(2, 3, [("raw_post_tiled2_kernel<<<1, 32×5>>>", MONO), (": its own 2-node graph, on its own stream",
                                                                        SANS)])]
     marks = dict(gs=("kvsource.py", "def _gdaki_start("), gf=("kvsource.py", "def _gdaki_start(>>self.p4_fork(side)"))
-    S = Seq("Raw GDAKI v3: how one request's history K/V is fetched with per-tile waits",
-            "The v2 post kernel (HPOC_RAW_POST=2) launched in its own graph before the request graph "
+    S = Seq("Raw GDAKI: how one request's history K/V is fetched with per-tile waits",
+            "The post kernel HPOC_RAW_POST=2, launched in its own graph before the request graph "
             "(HPOC_RAW_PRELAUNCH=1); sequence-tagged progress words", lanes, groups, marks)
     S.box(1, 0, "pre_replay(i)", [
         "_select(i): var_np[0] = i % 8",
@@ -406,7 +406,7 @@ def raw():
     S.bar(3, ("arr", "plaunch", "b", 0.0), ("arr", "bytes", "a", 0.24), spin=True)
     S.bar(4, ("arr", "launch", "b", 0.0), ("bot", 7, 0.0))
     S.bottom = bottom_box(5, 4)
-    S.notes = ["v2 (no HPOC_RAW_PRELAUNCH) runs the same kernel as a side branch inside the request graph (_gdaki_start, kvsource.py:@gs, "
+    S.notes = ["Without HPOC_RAW_PRELAUNCH the same kernel runs as a side branch inside the request graph (_gdaki_start, kvsource.py:@gs, "
                "fork at :@gf), publishes int32 tsteps[l] (attention mode 3) and is joined at the end (p4_join).",
                NOTE_REFS]
     return S

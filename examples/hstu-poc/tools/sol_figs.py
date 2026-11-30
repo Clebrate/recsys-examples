@@ -7,9 +7,9 @@
   sol-ratio.png     measured latency / SoL per history length: recompute, local hit (compute only), fastest fetch
   sol-gaps.png      fetch latency split into start (issue -> first chunk step landed), transfer (-> last landed) and
                     tail (-> output seen on the host), next to the same split at SoL (B = 1)
-Data: results/tl4 (local, recompute; verbs.t2.tile for sol-gaps), results/tl6 (one session: CPU verbs per-tile v2 and raw GDAKI
-per-tile v3, the final implementations), results/p2t
-(full grid for sol-ratio)."""
+Data: results/tl7 (one session: recompute, local hit, and the two per-tile implementations, CPU verbs = verbs.t2.tile
+and raw GDAKI = raw.pl.tile), the final plain-run campaign's comparison view (tools/p2f_prep.py: work/p2f/compare,
+full grid for sol-ratio; second argument)."""
 import glob
 import json
 import os
@@ -79,12 +79,12 @@ def fig_timeline(out):
              ("M", 1, 4096, (0, 150), "M, one user, 4k: transfer-bound, first 150 µs"),
              ("M", 1, 4096, "end", "M, one user, 4k: last 150 µs")]
     for ax, (c, B, L, win, title) in zip(axes, cases):
-        local = tl_rows(os.path.join(RES, "tl4", "recompute.timeline.rank0.jsonl"), "local", c, B, L)
-        verbs = tl_rows(os.path.join(RES, "tl6", "verbs.t2.tile.timeline.rank0.jsonl"), "verbs.t2.tile", c, B, L)
-        raw = tl_rows(os.path.join(RES, "tl6", "raw.pl.tile.timeline.rank0.jsonl"), "raw.pl.tile", c, B, L)
+        local = tl_rows(os.path.join(RES, "tl7", "recompute.timeline.rank0.jsonl"), "local", c, B, L)
+        verbs = tl_rows(os.path.join(RES, "tl7", "verbs.t2.tile.timeline.rank0.jsonl"), "verbs.t2.tile", c, B, L)
+        raw = tl_rows(os.path.join(RES, "tl7", "raw.pl.tile.timeline.rank0.jsonl"), "raw.pl.tile", c, B, L)
         rows = [(median_request(local), C_LOCAL, "local hit (compute only)", False),
-                (median_request(verbs), C_VERBS, "CPU verbs, per-tile v2", True),
-                (median_request(raw), C_RAW, "raw GDAKI, per-tile v3", True)]
+                (median_request(verbs), C_VERBS, "CPU verbs, per-tile", True),
+                (median_request(raw), C_RAW, "raw GDAKI, per-tile", True)]
         end = max(r["host"][3] for r, *_ in rows) / 1e3
         xlim = (end - 150, end + 5) if win == "end" else (win if win else (0, end * 1.03))
         for i, (r, col, lab, data) in enumerate(rows):
@@ -114,8 +114,8 @@ def fig_timeline(out):
     plt.close(fig)
 
 
-def fig_ratio(out):
-    meas = sol.load_measured(os.path.join(RES, "p2t"))
+def fig_ratio(out, p2dir):
+    meas = sol.load_measured(p2dir)
     fig, axes = plt.subplots(1, 3, figsize=(14, 4.8), sharey=True)
     for ax, c in zip(axes, ("S", "M", "L")):
         for B, ls in ((1, "-"), (8, "--")):
@@ -152,7 +152,7 @@ def fig_gaps(out):
     y = 0
     ticks, labels = [], []
     for c, B, L in cells[::-1]:
-        rows = tl_rows(os.path.join(RES, "tl4", "verbs.t2.tile.timeline.rank0.jsonl"), "verbs.t2.tile", c, B, L)
+        rows = tl_rows(os.path.join(RES, "tl7", "verbs.t2.tile.timeline.rank0.jsonl"), "verbs.t2.tile", c, B, L)
         if not rows:
             continue
         first = statistics.median(min(t for l, v, t in data_events(r) if l == 0) for r in rows) / 1e3
@@ -178,7 +178,7 @@ def fig_gaps(out):
     ax.set_yticklabels(labels)
     ax.set_xlim(0, 3.6)
     ax.axvline(1, color=C_SOL, lw=1, ls="--")
-    ax.set_xlabel("time ÷ the request's SoL latency (upper bar: measured, CPU verbs per-tile v2; lower bar: SoL)")
+    ax.set_xlabel("time ÷ the request's SoL latency (upper bar: measured, CPU verbs per-tile; lower bar: SoL)")
     from matplotlib.patches import Patch
     ax.legend(handles=[Patch(color="#e0a458", label="start: issue → first chunk step landed"),
                        Patch(color="#5b8db8", label="transfer: → last byte landed"),
@@ -193,8 +193,9 @@ def fig_gaps(out):
 
 if __name__ == "__main__":
     o = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "docs", "figs")
+    p2 = sys.argv[2] if len(sys.argv) > 2 else os.path.join(ROOT, "work", "p2f", "compare")
     os.makedirs(o, exist_ok=True)
     fig_timeline(o)
-    fig_ratio(o)
+    fig_ratio(o, p2)
     fig_gaps(o)
     print("wrote sol-timeline.png, sol-ratio.png, sol-gaps.png in", o)

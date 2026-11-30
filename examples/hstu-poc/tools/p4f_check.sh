@@ -1,0 +1,43 @@
+#!/bin/bash
+# Slow-producer correctness check (bench/p4_check.py) of the implementations of the final plain-run campaign
+# (results/p2f) and of the per-tile options of the timeline session (results/tl7), with their builds (ext_v18 /
+# attn_v6). Posting is delayed by 2 ms and the KV rows are zeroed before each request: every variant must give the
+# output of the wait kernel without delay bit for bit; 'nowait' (no wait at all) must differ.
+#   tools/p4f_check.sh JOB > logs/p4f_check.log        (P4F_CELLS overrides the cells: config:B:L ...)
+set -u
+J=$1
+D=/lustre/fsw/coreai_devtech_all/junyiq
+POC=$D/hstu-kv-rdma/repos/recsys-examples/examples/hstu-poc
+S=$POC/scripts/srun2.sh
+cd "$POC"
+export HPOC_BUILD_DIR=${HPOC_BUILD_DIR:-$POC/build/ext_v18}
+AB=${HPOC_ATTN_BUILD_DIR:-$POC/build/attn_v6}
+F='NCCL INFO|UserWarning|warn|UMEM|umem|DMABUF'
+CELLS=${P4F_CELLS:-"M:2:4096 S:1:1024 L:1:512"}
+# level name (modes of tools/p2t_grid.sh and tools/tl_grid.sh), transport, options beyond --tuned, variants
+RUNS=(
+  "verbs.t   verbs -                                                  5a,fused,tile,nowait"
+  "verbs.sp  verbs HPOC_SPLIT_POST=1                                  5a,tile"
+  "verbs.rl  verbs HPOC_RELAY=2                                       5a,tile"
+  "verbs.t2  verbs HPOC_SPLIT_POST=1,HPOC_RELAY=2                     5a,tile"
+  "verbs.t2r verbs HPOC_SPLIT_POST=1,HPOC_RELAY=2,HPOC_TILE_RELOAD=1  5a,tile"
+  "verbs.t3  verbs HPOC_SPLIT_POST=1,HPOC_DIRECT=1                    5a,tile"
+  "raw.t     raw   -                                                  5a,fused,tile,nowait"
+  "raw.t2    raw   HPOC_RAW_POST=2                                    5a,tile"
+  "raw.pl    raw   HPOC_RAW_POST=2,HPOC_RAW_PRELAUNCH=1               5a,tile"
+  "gdaki.t   gin   NCCL_GIN_TYPE=3                                    5a,fused,tile,nowait"
+  "proxy.t   gin   NCCL_GIN_TYPE=2                                    5a,fused,tile"
+)
+for run in "${RUNS[@]}"; do
+  read -r NAME TR OPT VARS <<< "$run"
+  E=()
+  if [ "$OPT" != - ]; then IFS=, read -r -a KV <<< "$OPT"; for kv in "${KV[@]}"; do E+=(-e "$kv"); done; fi
+  for cell in $CELLS; do
+    IFS=: read -r C B L <<< "$cell"
+    echo "== $NAME ($OPT) $C B=$B L=$L $(date +%T)"
+    timeout 900 $S -j $J -n 1 -e NCCL_RMA_DISABLE=1 -e OMP_NUM_THREADS=16 -e HPOC_ATTN_BUILD_DIR=$AB "${E[@]}" -- \
+      python bench/p4_check.py --transport $TR --tuned --config $C --B $B --L $L --variants $VARS \
+      2>&1 | grep -v -E "$F" | grep -E 'PASS|FAIL|slow-producer|rror'
+  done
+done
+echo "== p4f check done $(date +%T)"

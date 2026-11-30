@@ -112,7 +112,7 @@ def main():
             ax.axvline(lx(t_cross), color=INK, lw=1.4, ls=(0, (4, 3)), zorder=3, label="throughput break-even")
         vals = [v for v in cross.values() if v]
         if vals:
-            ax.text(0.99, 1.02, f"L* = {min(vals) / 1024:.1f}k–{max(vals) / 1024:.1f}k", transform=ax.transAxes,
+            ax.text(0.99, 1.02, f"break-even {min(vals) / 1024:.1f}k–{max(vals) / 1024:.1f}k", transform=ax.transAxes,
                     ha="right", va="bottom", fontsize=8.5, color=INK)
         ax.set_xticks(range(len(Ls)))
         ax.set_xticklabels([f"{L / 1024:g}k" for L in Ls], fontsize=7.5, color=INK2)

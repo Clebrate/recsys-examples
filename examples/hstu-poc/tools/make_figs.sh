@@ -5,17 +5,22 @@ set -eu
 cd "$(dirname "$0")/.."
 F=docs/figs
 # explanatory diagrams (schematic): wait variants over time, who posts and reports progress; one request's per-tile
-# fetch as sequence diagrams (CPU verbs v2, raw GDAKI v3; line numbers looked up in the POC source); the model
+# fetch as sequence diagrams (the CPU verbs and raw GDAKI per-tile implementations; line numbers looked up in the POC source); the model
 python tools/fetch_diagrams.py $F
 python tools/per_tile_diagrams.py $F
 python tools/model_diagram.py $F
+# plain-run latency (final campaign results/p2f: host clock, isolated requests, one GPU/NIC pair): recompute, local
+# hit, basic CPU verbs and each mechanism's fastest implementations over the whole grid; every option and wait
+# variant on the small grid
+CMP=verbs.b.5a,verbs.t.fused,verbs.t2.tile,raw.t.fused,raw.pl.tile,gdaki.t.fused,gdaki.t.tile,proxy.t.fused
+python tools/p2f_prep.py results/p2f work/p2f
+python tools/p2t_to_p2c.py work/p2f/compare work/p2f_flat
+python tools/report_figs.py work/p2f_flat --cost $F/cost-per-user.png
+python tools/p2c_breakeven.py work/p2f_flat -o $F/breakeven.png --configs S,M,L
+python tools/p2t_report.py work/p2f/all --compare $CMP --best $F/best-impl.png --ablation $F/opt-ablation.png \
+    --bound $F/rdma-vs-bound.png
 # speed of light (docs/sol.md): request timelines, latency / SoL, time split against SoL
-python tools/sol_figs.py $F
-# plain-run latency (P2t, host clock): per transport its fastest implementation, recompute, local hit
-python tools/p2t_to_p2c.py results/p2t work/p2t_flat
-python tools/report_figs.py work/p2t_flat --cost $F/cost-per-user.png
-python tools/p2c_breakeven.py work/p2t_flat -o $F/breakeven.png --configs S,M,L
-python tools/p2t_report.py results/p2t --best $F/best-impl.png --ablation $F/opt-ablation.png --bound $F/rdma-vs-bound.png
+python tools/sol_figs.py $F work/p2f/compare
 # serving: strict SLO (P5s), relaxed SLOs and saturation (P5x), shared GPU (P6s)
 python tools/p5s_report.py results/p5s -o $F/capacity.png --curves $F/latency-curves.png --queue $F/queueing.png
 python tools/p5x_report.py results/p5s results/p5x -o $F/slo-breakeven.png

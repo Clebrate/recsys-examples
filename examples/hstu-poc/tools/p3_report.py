@@ -54,7 +54,7 @@ def main():
         ax.set_xticks(Ss)
         ax.set_xticklabels([f"{S / 1024:g}k" if S >= 1024 else str(S) for S in Ss], fontsize=7.5, color=INK2)
         ax.set_title(f"B = {B}", color=INK, fontsize=10, loc="left")
-        ax.set_xlabel("new tokens written per user (S)", color=INK2, fontsize=8)
+        ax.set_xlabel("new tokens written per user (N)", color=INK2, fontsize=8)
         ax.grid(True, color=GRID, lw=0.6)
         ax.tick_params(colors=INK2, labelsize=7.5)
         for sp in ax.spines.values():

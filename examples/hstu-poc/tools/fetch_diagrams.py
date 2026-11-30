@@ -134,37 +134,40 @@ def arrow(ax, x0, y0, x1, y1):
 
 
 def fig_who(out):
-    W, H = 10.0, 7.3
+    W, H = 10.0, 7.95
     fig = plt.figure(figsize=(W, H), dpi=140, facecolor=SURFACE)
     ax = fig.add_axes((0, 0, 1, 1))
     ax.set_xlim(0, W)
     ax.set_ylim(0, H)
     ax.axis("off")
-    bw, bh, pitch, wrap = 4.55, 0.82, 1.05, 76
+    bw, bh, pitch, wrap = 4.55, 0.97, 1.18, 76
     cols = {"verbs": 0.3, "raw": 5.15}
     ax.text(cols["verbs"] + bw / 2, H - 0.25, "CPU verbs", ha="center", va="center", fontsize=10, color=INK,
             fontweight="bold")
     ax.text(cols["raw"] + bw / 2, H - 0.25, "raw GDAKI", ha="center", va="center", fontsize=10, color=INK,
             fontweight="bold")
     verbs = [
-        ("cpu", "Request thread (CPU)", "Posts every read, then launches the GPU work. Basic and fused: one read per "
-         "user's K or V block; per-tile: 128-row chunks from the history's end, round-robin over 4 queue pairs."),
+        ("cpu", "Request thread (CPU)", "Basic: hands the request to the worker, which posts one read per K or V "
+         "block. Fused: posts those reads itself (inline posting), then launches. Per-tile: posts layer 0's chunks, "
+         "launches, then posts the other layers' (chunks from the history's end, over 4 queue pairs)."),
         ("nic", "NIC", "Reads the remote host memory into GPU memory; completions land in host memory."),
-        ("cpu", "Worker thread (CPU, spinning)", "Polls the completion queue and counts what has landed, per layer "
-         "(per-tile: per chunk step)."),
+        ("cpu", "Worker thread (CPU)", "Polls the completion queue and counts what has landed, per layer "
+         "(per-tile: per chunk step). With the spinning-worker option it spins between requests."),
         ("mem", "Progress words in host memory", "Per layer: 'layer landed' (basic, fused) or 'chunk steps landed' "
          "(per-tile)."),
         ("gpu", "Relay kernel (GPU, 1 thread)", "Fused and per-tile: copies the words into GPU memory for the "
          "attention kernel. Basic: no relay; the wait kernel reads host memory over PCIe."),
     ]
     raw = [
-        ("cpu", "Request thread (CPU)", "Writes the request's index into pinned host memory and launches the GPU "
-         "work. Posts nothing and polls nothing."),
-        ("gpu", "Post kernel (GPU, side branch of the graph)", "Writes the reads and rings the NIC doorbell. Basic and "
-         "fused: one read per K or V block; per-tile: the chunks, one batch per layer and queue pair, 32 lanes."),
+        ("cpu", "Request thread (CPU)", "Basic: copies the request's segment table to the GPU. Fused and per-tile "
+         "(zero-copy descriptor): writes the request's index into pinned host memory. Launches the GPU work; posts "
+         "and polls nothing."),
+        ("gpu", "Post kernel (GPU)", "Writes the reads and rings the NIC doorbell. Basic: first in the request's "
+         "graph; fused: on a side branch of it; one read per K or V block. Per-tile: in its own graph launched just before the "
+         "request's, one batch of chunks per layer and queue pair (a warp each)."),
         ("nic", "NIC", "Reads the remote host memory into GPU memory; completions land in GPU memory."),
         ("gpu", "Completion polling (GPU)", "Basic: the wait kernel itself. Fused: a 1-thread poller kernel. "
-         "Per-tile: the post kernel, once everything is posted."),
+         "Per-tile: a publisher warp of the post kernel, from the first posted layer on."),
         ("mem", "Progress words in GPU memory", "Per layer: 'layer landed' (fused) or 'chunk steps landed' "
          "(per-tile). Basic: none."),
     ]

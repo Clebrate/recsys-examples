@@ -108,10 +108,10 @@ def main():
         ax.tick_params(colors=INK2, labelsize=8)
         for sp in ax.spines.values():
             sp.set_color(GRID)
-    axes[0][0].set_ylabel(f"users/s within the SLO (p99 ≤ {a.slo:.0f} ms, 1 GPU)", color=INK2, fontsize=8.5)
+    axes[0][0].set_ylabel(f"users/s within p99 ≤ {a.slo:.0f} ms (1 GPU)", color=INK2, fontsize=8.5)
     h, l = axes[0][0].get_legend_handles_labels()
     fig.legend(h, l, loc="upper left", ncol=3, frameon=False, fontsize=8, labelcolor=INK, bbox_to_anchor=(0.01, 1.12))
-    fig.suptitle("Serving capacity within the SLO, each strategy alone (open-loop Poisson load, 256 candidates)",
+    fig.suptitle(f"Serving capacity within the {a.slo:.0f} ms p99 target, each strategy alone (open-loop Poisson load, 256 candidates)",
                  color=INK, fontsize=10, y=1.17, x=0.01, ha="left")
     fig.savefig(a.out, bbox_inches="tight", facecolor=SURFACE)
     print("wrote", a.out)
@@ -184,13 +184,13 @@ def main():
         ax.set_ylim(0, 1.05)
         ax.set_xlabel("time one request occupies the bottleneck: NIC (fetch) or GPU (recompute), ms", color=INK2,
                       fontsize=8.5)
-        ax.set_ylabel("capacity within the SLO ÷ ceiling", color=INK2, fontsize=8.5)
+        ax.set_ylabel(f"capacity within p99 ≤ {a.slo:.0f} ms ÷ ceiling", color=INK2, fontsize=8.5)
         ax.grid(True, which="both", color=GRID, lw=0.6, zorder=0)
         ax.tick_params(colors=INK2, labelsize=8)
         for sp in ax.spines.values():
             sp.set_color(GRID)
         ax.legend(loc="lower left", frameon=False, fontsize=7.5, labelcolor=INK)
-        ax.set_title("Share of the ceiling usable within the SLO, against the length of one request", color=INK,
+        ax.set_title(f"Share of the ceiling usable within the {a.slo:.0f} ms p99 target, against the length of one request", color=INK,
                      fontsize=9.5, loc="left")
         fig.savefig(a.queue, bbox_inches="tight", facecolor=SURFACE)
         print("wrote", a.queue, "; M/D/1 bound at D = 8 / 11 / 16 / 22 / 36 ms:",

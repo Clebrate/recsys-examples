@@ -56,7 +56,8 @@ def passes(r, level):
         return False
     if level == "sustained":
         return r["achieved"] >= 0.97 * r["offered"] and r["p99_ms"] <= 2000.0
-    return r["p99_ms"] <= float(level) and r["achieved"] >= 0.9 * r["offered"]
+    ok = r["p99_ms"] <= float(level) and r["achieved"] >= 0.9 * r["offered"]
+    return ok and (level != "100" or r.get("success", 1.0) >= 0.99)    # as tools/p5s_report.py (results.md §5.2)
 
 
 def capacity(rows, level):
