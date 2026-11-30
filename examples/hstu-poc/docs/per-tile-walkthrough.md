@@ -55,9 +55,10 @@ Rendered sequence diagrams of one request, at the level of kernels and calls wit
   ([attn_ext.hstu_fwd](../hstu_poc/attn_ext.py)) with `kv_ready = &tsteps[l]` and
   `mode = 3 | tile_rows << 8`; raw GDAKI passes `&prog[l]` and mode 5, which also checks the word's sequence tag (§5).
 - In the kernel's producer warp (the load warp of results.md),
-  [`tile_wait`](../attn/hstu_hopper/mainloop_fwd_sm90_tma_gmma_ws.hpp#L509) runs before each K tile load
-  ([first tile](../attn/hstu_hopper/mainloop_fwd_sm90_tma_gmma_ws.hpp#L571),
-  [next tiles](../attn/hstu_hopper/mainloop_fwd_sm90_tma_gmma_ws.hpp#L620)). For a key block starting at row `start`
+  [`tile_wait`](../attn/hstu_hopper/mainloop_fwd_sm90_tma_gmma_ws.hpp#L509) runs before each key block's K and V
+  loads ([call](../attn/hstu_hopper/mainloop_fwd_sm90_tma_gmma_ws.hpp#L652); with BF16 and head_dim 128 or 256 the kernel is
+  compiled without its intra-warpgroup overlap branch,
+  [`IntraWGOverlap`](../attn/hstu_hopper/mainloop_fwd_sm90_tma_gmma_ws.hpp#L211) = false). For a key block starting at row `start`
   of the user's sequence ([mode 3](../attn/hstu_hopper/mainloop_fwd_sm90_tma_gmma_ws.hpp#L550)):
   - rows at or past `kv_hist_len` are the candidates' own keys, written by this request: no wait;
   - otherwise `need = ceil((L_u − start) / tile_rows)`: the steps that cover rows `[start, L_u)`. Because key blocks
@@ -189,5 +190,6 @@ request (§4.2 of results.md).
   part 2 ms later still), KV rows zeroed before each request. Every variant must equal the basic implementation bit
   for bit; a variant with no wait must differ. Every per-tile option (both relays, split posting, both raw GDAKI post
   kernels, the post graph, direct progress, the cached progress check) passes on CPU verbs and raw GDAKI (M, 2 users,
-  4k; S, 1 user, 1k; L, 1 user, 0.5k).
+  4k; S, 1 user, 1k; L, 1 user, 0.5k; [`tools/p4f_check.sh`](../tools/p4f_check.sh), log in the study folder's
+  `logs/p4f_check.log`).
 - Every grid point compares the last request's fetched rows with the store's seeded data pattern (0 mismatches).

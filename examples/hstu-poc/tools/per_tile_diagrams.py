@@ -154,6 +154,11 @@ class Seq:
 
 
 # ---------------------------------------------------------------- the two figures
+# the per-tile wait's call site in the producer loop that is compiled: with BF16 and head_dim 128 or 256,
+# IntraWGOverlap is false, so the non-overlapping load_step(n_valid_block, masking_step) runs
+WAIT_CALL = "(int n_valid_block, int masking_step)>>tile_wait(n_block);"
+
+
 def bottom_box(mode, steps_box):
     """The per-tile wait inside hstu_fwd (both figures); mode: the one this figure uses (3 or 5)."""
     h3, h5 = ("hl", "mute") if mode == 3 else ("mute", "hl")
@@ -161,7 +166,7 @@ def bottom_box(mode, steps_box):
         title=f"Per-tile wait inside hstu_fwd (this figure: mode {mode}): one elected lane of each CTA's producer "
               "warp, before each K tile's TMA load",
         refs="attn/hstu_hopper/mainloop_fwd_sm90_tma_gmma_ws.hpp: tile_wait :@tw, mode 5 :@m5, mode 3 :@m3, "
-             "seq :@sq; called at :@c1 (first key block) and :@c2 (the others)",
+             "seq :@sq; called at :@c1 before every key block (BF16, head_dim 128/256: IntraWGOverlap = false, :@ov)",
         cols=[["tile_wait(nb):                                   // :@tw",
                "  start = nb * kBlockN       // first row of key block nb",
                "  if start >= L_hist: return    // the candidates' rows",
@@ -174,21 +179,23 @@ def bottom_box(mode, steps_box):
                "  while got < need",
                "  fence.proxy.async.global     // TMA reads after the acquire",
                "  kv_got = got"],
-              ["producer warp, key blocks last to first:",
-               "  nb = n_block_max - 1",
-               "  tile_wait(nb); TMA load K[nb]           // :@c1",
-               "  for nb = n_block_max-2 down to n_block_min:",
-               "    tile_wait(nb); TMA load K[nb]         // :@c2",
-               "    TMA load V[nb+1]   // V follows: covered by",
-               "                       // the wait for K[nb+1]"]],
+              ["producer warp, after the Q tile's TMA load,",
+               "key blocks last to first:",
+               "  for nb = n_block_max-1 down to n_block_min:  // :@lp",
+               "    tile_wait(nb)                             // :@c1",
+               "    TMA load K[nb]",
+               "    TMA load V[nb]   // the same block: covered",
+               "                     // by the same wait"]],
         note="Chunk k of a user's K or V holds rows [L_hist − (k+1)·r, L_hist − k·r), r = kv_tile_rows (the mode's "
-             "bits 8+): the history arrives from its end, the order in which these loads read it. The progress word "
+             "bits 8+; 128 rows, more when a request would post over 2,048 reads, kvsource.py:@tr): the history "
+             "arrives from its end, the order in which these loads read it. The progress word "
              "counts steps (step k = chunk k of every user), so key block nb waits for steps 0 … need − 1. "
              "L_hist: the user's history rows (kv_hist_len); kBlockN: key rows per block; seq = *kv_seq, read once "
              f"(:@sq). The candidates' own K/V rows were written by index_copy_ before the launch (box {steps_box}).",
         marks=dict(tw=(MAINLOOP, "auto tile_wait = [&](int nb) {"), m5=(MAINLOOP, "if (kv_tile_mode == 5) {"),
                    m3=(MAINLOOP, "if (kv_tile_mode == 3) {"), sq=(MAINLOOP, "const uint32_t kv_want ="),
-                   c1=(MAINLOOP, "tile_wait(n_block);"), c2=(MAINLOOP, "tile_wait(n_block_next);")))
+                   c1=(MAINLOOP, WAIT_CALL), lp=(MAINLOOP, "(int n_valid_block, int masking_step)>>n_block >= n_block_min;"),
+                   ov=(MAINLOOP, "static constexpr bool IntraWGOverlap ="), tr=("kvsource.py", "def _tile_setup(")))
 
 
 EMBED = ("grid.py", ["x = model.embed(items, None, b.pos_q)"])
@@ -206,8 +213,8 @@ def verbs():
                  rj=("verbs_kv.cpp", "if (!j.posted) post_job(p, j);"),
                  r1=("kvutil.cu", "__global__ void relay_tiles_kernel("))
     S = Seq("CPU verbs: how one request's history K/V is fetched with per-tile waits",
-            "Split posting (HPOC_SPLIT_POST=1) and the one-read relay (HPOC_RELAY=2); 4 QPs, a spinning worker and inline "
-            "posting* (--tuned)", lanes, groups, marks)
+            "Split posting (HPOC_SPLIT_POST=1) and the one-read relay (HPOC_RELAY=2); a spinning worker and inline "
+            "posting* (--tuned); 4 QPs (--nqp 4)", lanes, groups, marks)
     S.box(1, 0, "pre_replay(i) → _post_now()", [
         "cur = i % 8; seq += 1     # user set, tag",
         "v.post_reads_tiled(…, first_layers=1)",
@@ -227,15 +234,22 @@ def verbs():
         at=[("abs", 0.0)])
     S.box(2, 0, "g.replay()", ["launch the request graph: boxes 5 to 9"], [GRAPH_REPLAY])
     S.box(3, 2, "run_job → poll_tiled", [
+        "spins on pending, takes the job at once:",
+        "polls during g.replay() and post_rest()",
         "until every layer is complete:",
         "  n = ibv_poll_cq(cq, 64, wc)",
         "  got[l][step] += 1 per CQE (wr_id)",
         "  d = leading steps of l fully landed",
-        "  prog_host[l] = seq<<32 | d  # release",
-        "  d = 0x7fffffff: layer l complete"],
-        [("verbs_kv.cpp", ["static void worker_main(", "static void run_job(", "static void poll_tiled(",
+        "  if d grew: prog_host[l] = seq<<32 | d",
+        "    # release; all steps landed: 0x7fffffff",
+        "  layer done: flags_host[l] = seq",
+        "done++    # idle again: inline posting*"],
+        [("verbs_kv.cpp", ["static void worker_main(", "static void worker_main(>>while (p->pending.load(",
+                           "static void run_job(", "static void poll_tiled(",
                            "static void poll_tiled(>>ibv_poll_cq(p->cq, 64, wc)", "got[wc[k].wr_id >> 32]",
-                           "&p->prog_host[l], ((uint64_t)j.seq << 32)"])],
+                           "&p->prog_host[l], ((uint64_t)j.seq << 32)",
+                           "static void poll_tiled(>>__atomic_store_n(&p->flags_host[next], j.seq",
+                           "static void worker_main(>>p->done++;"])],
         at=[("bot", 2, 0.16)])
     S.box(4, 0, "post_replay(i) → post_rest()", [
         "post_tiled_layers(layers 1..n-1)",
@@ -273,13 +287,13 @@ def verbs():
          ("kvsource.py", ["def _p4_attn(", "return hstu_fwd(*args, kv_ready=self.tsteps.data_ptr()"])])
     S.box(8, 4, "hstu_fwd: per-tile wait (box below)", [
         "producer warp of each CTA, per K tile:",
-        "spin until tsteps[l] covers its chunks",
-        "then the K tile's TMA load (V follows)"],
-        [(MAINLOOP, ["if (kv_tile_mode == 3) {", "tile_wait(n_block);", "tile_wait(n_block_next);"])],
+        "spin until tsteps[l] covers its chunks,",
+        "then TMA loads of the block's K and V"],
+        [(MAINLOOP, ["if (kv_tile_mode == 3) {", WAIT_CALL])],
         at=[("align", "TMA load", ("bot", 6, 0.0), 0.16)])
     S.box(9, 4, "finish → next layer → head → end()", [
         "x = finish(l, a, u, x)  # u·LN(a), GEMM, +x",
-        "next layer: boxes 7 to 9 again",
+        "next layer: uvqk … finish again",
         "head(x[cand_in_q]); p4_join()  # join"],
         [("model.py", ["def forward_cached(>>x = self.finish(i, a, u, x)", "return self.head(x[b.cand_in_q])"]),
          ("kvsource.py", ["class VerbsKVSource>>def end(self):", "def p4_join("])])
@@ -290,18 +304,18 @@ def verbs():
             lab=(0.5, 0.0, -0.045, "center", "bottom"))
     S.arrow("cqe", ("life", 1), ("box", 3, "ibv_poll_cq"), "CQE per chunk", lab=(0.5, 0.0, -0.045, "center", "bottom"))
     S.arrow("prog", ("box", 3, "prog_host[l] ="), ("box", 6, "p = prog_host"), "prog_host[l]\npinned host memory",
-            dashed=True, lab=(1.0, -0.35, -0.3, "right", "center"))
+            dashed=True, lab=(1.0, -0.06, 0.32, "right", "center"))
     S.arrow("fork", ("box", 5, "p4_fork"), ("life", 3), "fork (graph branch)", lab=(0.5, 0.0, -0.045, "center", "bottom"))
     S.arrow("tst", ("box", 6, "st.release.gpu"), ("box", 8, "spin until"), "tsteps[l]\nGPU memory", dashed=True,
             lab=(1.0, -0.25, -0.31, "right", "center"))
     S.arrow("bytes", ("life", 1), ("box", 8, "TMA load"), "chunk bytes → local K/V buffer", dashed=True,
             lab=(0.5, 0.0, 0.0, "center", "center"))
-    S.arrow("join", ("life", 3, ("line", 9, "p4_join", 0.0)), ("box", 9, "p4_join"), "join (graph edge)",
+    S.arrow("join", ("life", 3, ("line", 9, "p4_join", 0.0)), ("box", 9, "p4_join"), "join (graph edge; relay done)",
             lab=(0.5, 0.0, -0.045, "center", "bottom"))
     S.bar(0, ("top", 1, 0.0), ("bot", 4, 0.0))
     S.bar(1, ("arr", "db0", "b", 0.0), ("arr", "bytes", "a", 0.12))
     S.bar(2, ("arr", "sub", "b", 0.0), ("arr", "bytes", "a", 0.24), spin=True)
-    S.bar(3, ("arr", "fork", "b", 0.0), ("arr", "join", "a", 0.0), spin=True)
+    S.bar(3, ("arr", "fork", "b", 0.0), ("arr", "bytes", "a", 0.3), spin=True)
     S.bar(4, ("arr", "launch", "b", 0.0), ("bot", 9, 0.0))
     S.bottom = bottom_box(3, 7)
     S.notes = ["* Inline posting: the request thread posts only while the worker is idle (verbs_kv.cpp:@inl); "
@@ -316,16 +330,18 @@ def raw():
     lanes = [("Request thread", "CPU · bench/grid.py loop", "cpu"), ("NIC", "RDMA READs", "nic"),
              ("QP warps 0–3", "warp w owns QP w", "gpu"), ("Publisher warp 4", "lane 0", "gpu"),
              ("GPU main stream", "the request CUDA graph", "gpu")]
-    groups = [(2, 3, [("raw_post_tiled2_kernel<<<1, 32×5>>>", MONO), (": its own 2-node graph, on its own stream",
+    groups = [(2, 3, [("raw_post_tiled2_kernel<<<1, 32×5>>>", MONO), (": its own 2-node graph, on its own high-priority stream",
                                                                        SANS)])]
     marks = dict(gs=("kvsource.py", "def _gdaki_start("), gf=("kvsource.py", "def _gdaki_start(>>self.p4_fork(side)"))
     S = Seq("Raw GDAKI: how one request's history K/V is fetched with per-tile waits",
             "The post kernel HPOC_RAW_POST=2, launched in its own graph before the request graph "
-            "(HPOC_RAW_PRELAUNCH=1); sequence-tagged progress words", lanes, groups, marks)
+            "(HPOC_RAW_PRELAUNCH=1); zero-copy request descriptor (--tuned); sequence-tagged progress words", lanes,
+            groups, marks)
     S.box(1, 0, "pre_replay(i)", [
         "_select(i): var_np[0] = i % 8",
-        "  # the user set, in pinned memory",
-        "pseq += 1",
+        "  # zero-copy descriptor: the user set,",
+        "  # in pinned host memory",
+        "pseq += 1     # host mirror; no kernel reads it",
         "post_now():",
         "  E.graph_launch(pexec, pstream_ptr)",
         "  # C++ cudaGraphLaunch of the post graph:",
@@ -339,24 +355,30 @@ def raw():
     S.box(3, 2, "QP warps: DOCA EXCLUSIVE mode", [
         "thread 0 first: s_off = *var * stride,",
         "                s_seq = *pseq_dev",
-        "per layer l (warp w owns QP w):",
+        "per layer l (warp w owns QP w: plain stores,",
+        "  no lock, CAS or atomics):",
         "  lane 0: reserve_wq_slots(qp, cnt)",
-        "  32 lanes: wqe_prepare_read per chunk,",
+        "    # no slot availability check",
+        "  32 lanes: wqe_prepare_read per chunk",
+        "    (segment j, step k: (j+k) % 4 == w),",
         "    in step order; tickets tk[l][k][w]",
         "  lane 0: mark_wqes_ready, submit",
         "  lane 0: atomicAdd(&s_posted[l], 1)"],
         [("raw_gdaki.cu", ["__global__ void raw_post_tiled2_kernel(", "__global__ void raw_post_tiled2_kernel(>>s_off =",
-                           "s_seq = seq_ptr ?", "void raw_tiled_request(", "reserve_wq_slots<RAW_EXCL",
+                           "s_seq = seq_ptr ?", "void raw_tiled_request(",
+                           "DOCA_GPUNETIO_VERBS_GPU_CODE_OPT_SKIP_AVAILABILITY_CHECK", "reserve_wq_slots<RAW_EXCL",
+                           "void raw_tiled_request(>>const int j = ((w - k)",
                            "void raw_tiled_request(>>doca_gpu_dev_verbs_wqe_prepare_read(",
                            "void raw_tiled_request(>>tk[(long long)k * nqp] = my + 1", "mark_wqes_ready<RAW_EXCL>",
                            "doca_gpu_dev_verbs_submit<RAW_EXCL", "atomicAdd(&s_posted[l], 1)",
                            "raw_post_tiled2_kernel<<<1, 32 * (nq + 1)"])],
         at=[("bot", 2, 0.16)])
     S.box(4, 4, "start() → embed → per layer l", [
-        "E.seq_inc(seq_dev)   # = pseq: the tag",
+        "E.seq_inc(seq_dev)   # the tag (= pseq_dev)",
         "x = embed(candidates' tokens)",
         "u, v, q, k = uvqk(l, x); K/V.index_copy_",
-        "hstu_fwd(mode 5, kv_ready=&prog[l])"],
+        "hstu_fwd(mode 5, kv_ready=&prog[l],",
+        "         kv_seq=&seq_dev)"],
         [("kvsource.py", ["class RawGdakiSource>>def start(self):", "class RawGdakiSource>>self.E.seq_inc(self.seq_dev)",
                           "kv_ready=self.prog.data_ptr() + 8 * l"]), EMBED,
          ("model.py", ["def forward_cached(>>self.uvqk(i, x)", "K.index_copy_(0, b.q_dst, k)",
@@ -366,7 +388,7 @@ def raw():
         "per layer l:",
         "  spin until s_posted[l] == 4",
         "  per step k, each QP q with a ticket:",
-        "    doca_gpu_dev_verbs_wait(qp, tk[l][k][q])",
+        "    doca_gpu_dev_verbs_wait(qp, tk[l][k][q] - 1)",
         "      # polls that QP's CQ",
         "    st.release.gpu prog[l] = seq<<32 | k+1",
         "  prog[l] = seq<<32 | 0x7fffffff"],
@@ -376,13 +398,13 @@ def raw():
         at=[("align", "doca_gpu_dev_verbs_wait", ("bot", 3, 0.0), 0.42)])
     S.box(6, 4, "hstu_fwd: per-tile wait (box below)", [
         "producer warp of each CTA, per K tile:",
-        "spin until prog[l], tagged seq, covers it",
-        "then the K tile's TMA load (V follows)"],
-        [(MAINLOOP, ["if (kv_tile_mode == 5) {", "tile_wait(n_block);", "tile_wait(n_block_next);"])],
+        "spin until prog[l], tagged seq, covers it,",
+        "then TMA loads of the block's K and V"],
+        [(MAINLOOP, ["if (kv_tile_mode == 5) {", WAIT_CALL])],
         at=[("align", "TMA load", ("bot", 5, 0.0), 0.46)])
     S.box(7, 4, "finish → next layer → head", [
         "x = finish(l, a, u, x)  # u·LN(a), GEMM, +x",
-        "next layer: boxes 4, 6, 7 again",
+        "next layer: uvqk … finish again",
         "head(x[cand_in_q])",
         "end(): no join, the post kernel is",
         "  outside this graph"],
@@ -392,6 +414,8 @@ def raw():
             lab=(0.5, 0.0, -0.045, "center", "bottom"))
     S.arrow("launch", ("box", 2, "launch"), ("life", 4), "cudaGraphLaunch", lab=(0.5, 0.0, -0.045, "center", "bottom"))
     S.arrow("db", ("box", 3, "submit"), ("life", 1), "doorbell", lab=(0.5, 0.0, -0.045, "center", "bottom"))
+    S.arrow("var", ("box", 1, "var_np[0]"), ("box", 3, "s_off = *var"), "var: user-set index\npinned host memory",
+            dashed=True, lab=(0.5, 0.0, 0.0, "center", "center"))
     S.arrow("posted", ("box", 3, "atomicAdd"), ("box", 5, "s_posted[l] == 4"), "s_posted[l]\nshared memory",
             dashed=True, lab=(1.0, -0.36, 0.05, "right", "center"))
     S.arrow("cqe", ("life", 1), ("box", 5, "doca_gpu_dev_verbs_wait"), "CQE per chunk (CQ in GPU memory)",
