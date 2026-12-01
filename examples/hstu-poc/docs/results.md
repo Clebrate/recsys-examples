@@ -341,7 +341,9 @@ a reference (basic CPU verbs unless stated): **negative = lower latency (faster)
 *Per grid point, the fastest implementation (left) and the fastest that needs no CPU core (right: raw GDAKI or
 GIN-GDAKI), with its latency relative to basic CPU verbs (negative = faster); '≈ basic' = within noise. Candidates at
 every point: basic CPU verbs, and the fused-wait and per-tile implementations of every mechanism with every option
-(GIN-Proxy: the fused wait).*
+(GIN-Proxy: the fused wait). Each cell names the candidate with the lowest mean latency, even where another is within
+noise of it: on the left, raw GDAKI per-tile ('raw tile') is faster than CPU verbs per-tile beyond noise only at S 0.5k
+and 1k and M 0.5k with one user and S 0.5k with two users, and ties with it in every other 'raw tile' cell.*
 
 ![Optimizations](figs/opt-ablation.png)
 
