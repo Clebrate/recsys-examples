@@ -120,7 +120,7 @@ safely, six things must hold:
    acquire the thread that issues the load runs `fence.proxy.async.global`.
 5. **Buffer reuse.** The next request may overwrite the landing buffer and the progress words only once this
    request's attention has read them. Plain runs (one request at a time, [results.md](results.md) §2.5) wait on the
-   host between requests (`--isolated`, [line 264](../bench/grid.py#L264)); the
+   host between requests (`--isolated`, [line 265](../bench/grid.py#L265)); the
    serving ring ([results.md](results.md) §5) gives every request in flight its own KV slot.
 6. **Errors.** A failed read always produces an error CQE, and the QP then fails every later WQE. A consumer that
    spins on a progress word needs a way out, and the POC has none. In CPU verbs the worker stops at the error CQE, and
@@ -159,7 +159,8 @@ only relays the progress word, which is faster than letting the attention read h
   the host word itself over PCIe, but that is slower (up to +11%, [sol.md](sol.md) §7). Having the CPU write the
   word straight into GPU memory removes the relay. That came after the report's runs as per-tile v4: the worker also
   stores the word through a GDRCopy mapping of a GPU page and the attention polls it there (`HPOC_GDR=1`, level t4,
-  wait mode 5; `HPOC_GDR=2`, level t4s, the system-scope acquire of mode 4). Measured on one GPU/NIC pair, it is
+  wait mode 5; `HPOC_GDR=2`, level t4s, the system-scope acquire of mode 4; sequence diagram:
+  [per-tile-verbs-v4.png](figs/per-tile-verbs-v4.png)). Measured on one GPU/NIC pair, it is
   never slower than the relay and up to 3% faster on the smallest requests (6–21 µs per request); it is not in the
   report's tables.
 - **`post_replay` posts layers 1 to n−1.** It is the second half of the posting: `ibv_post_send` writes the WQEs

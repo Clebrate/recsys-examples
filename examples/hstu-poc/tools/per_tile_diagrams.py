@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Sequence diagrams of the per-tile fetch, for docs/per-tile-walkthrough.md (schematic, not measured):
-  per-tile-verbs.png  CPU verbs: split posting (HPOC_SPLIT_POST=1), one-read relay (HPOC_RELAY=2)
-  per-tile-raw.png    raw GDAKI: post kernel in its own graph (HPOC_RAW_POST=2, HPOC_RAW_PRELAUNCH=1)
+"""Sequence diagrams of the per-tile fetch, for docs/per-tile-walkthrough.md and docs/rdma-101.md (schematic, not measured):
+  per-tile-verbs.png     CPU verbs: split posting (HPOC_SPLIT_POST=1), one-read relay (HPOC_RELAY=2)
+  per-tile-raw.png       raw GDAKI: post kernel in its own graph (HPOC_RAW_POST=2, HPOC_RAW_PRELAUNCH=1)
+  per-tile-verbs-v4.png  CPU verbs v4: split posting, progress words stored into GPU memory through GDRCopy, no relay
+                         (HPOC_SPLIT_POST=1, HPOC_GDR=1 | 2: levels t4 / t4s)
 One column per thing that runs code, time flowing down (not to scale), numbered boxes in step order with each step's
 call or kernel, key lines and file:line in examples/hstu-poc. The line numbers are looked up in the source when the
 figure is drawn (patterns as in doc_anchors.py: "pattern" or "after>>pattern"), and the drawing is checked for text
 that leaves its box or overlaps a box, a label or an arrow. Palette and look of fetch_diagrams.py.
-    tools/per_tile_diagrams.py docs/figs     write both PNGs (needs matplotlib: PyTorch container)
+    tools/per_tile_diagrams.py docs/figs     write the three PNGs (needs matplotlib: PyTorch container)
     tools/per_tile_diagrams.py --refs        print every reference with its source line (no matplotlib needed)"""
 import math
 import os
@@ -160,7 +162,7 @@ WAIT_CALL = "(int n_valid_block, int masking_step)>>tile_wait(n_block);"
 
 
 def bottom_box(mode, steps_box):
-    """The per-tile wait inside hstu_fwd (both figures); mode: the one this figure uses (3 or 5)."""
+    """The per-tile wait inside hstu_fwd (every figure; bottom_box_gdr adapts it for v4); mode: 3 or 5."""
     h3, h5 = ("hl", "mute") if mode == 3 else ("mute", "hl")
     return dict(
         title=f"Per-tile wait inside hstu_fwd (this figure: mode {mode}): one elected lane of each CTA's producer "
@@ -436,6 +438,184 @@ def raw():
     return S
 
 
+def bottom_box_gdr(steps_box):
+    """The per-tile wait of CPU verbs v4: mode 5 (t4) or mode 4 (t4s) on the worker's word in GPU memory."""
+    b = bottom_box(5, steps_box)
+    b["title"] = ("Per-tile wait inside hstu_fwd (t4: mode 5; t4s: mode 4): one elected lane of each CTA's producer "
+                  "warp, before each K tile's TMA load")
+    b["refs"] = ("attn/hstu_hopper/mainloop_fwd_sm90_tma_gmma_ws.hpp: tile_wait :@tw, mode 5 :@m5, mode 4 :@m4, "
+                 "seq :@sq; called at :@c1 before every key block (BF16, head_dim 128/256: IntraWGOverlap = false, :@ov)")
+    b["cols"][0] = [
+        "tile_wait(nb):                                   // :@tw",
+        "  start = nb * kBlockN       // first row of key block nb",
+        "  if start >= L_hist: return    // the candidates' rows",
+        "  need = ceil((L_hist - start) / kv_tile_rows)",
+        "  if kv_got >= need: return     // an earlier wait saw it",
+        "  do",
+        ("    t4,  mode 5 (:@m5): p = ld.acquire.gpu.u64 [kv_ready]", "hl"),
+        ("    t4s, mode 4 (:@m4): p = ld.acquire.sys.u64 [kv_ready]", "hl"),
+        ("    got = p>>32 == seq ? (p & 0xffffffff) : 0", "hl"),
+        "  while got < need",
+        "  fence.proxy.async.global     // TMA reads after the acquire",
+        "  kv_got = got"]
+    b["note"] = ("kv_ready = prog_gdr_dev + 8·l, the worker's word in this GPU's own memory (box 3 stores it through "
+                 "the BAR1 mapping), so the poll is a load from GPU memory: no PCIe read, no relay kernel. t4 and t4s "
+                 "differ only in the acquire's scope: system scope (t4s) is the one the PTX memory model gives a CPU "
+                 "writer; the gpu-scope acquire (t4) is not specified to synchronize with the worker's store and rests "
+                 "on the tests (tools/p4g_check.sh). " + b["note"])
+    b["marks"]["m4"] = (MAINLOOP, "if (kv_tile_mode == 4) {")
+    del b["marks"]["m3"]
+    return b
+
+
+def verbs_gdr():
+    lanes = [("Request thread", "CPU · bench/grid.py loop", "cpu"), ("NIC", "RDMA READs", "nic"),
+             ("Worker thread", "CPU, spinning · VerbsKV", "cpu"),
+             ("GPU main stream", "request CUDA graph: captured once, g.replay() per request", "gpu")]
+    marks = dict(inl=("verbs_kv.cpp", "void VerbsKV::post_reads_tiled(>>if (p_->inline_post"),
+                 rj=("verbs_kv.cpp", "if (!j.posted) post_job(p, j);"),
+                 hw=("verbs_kv.cpp", "__atomic_store_n(&p->prog_host[l], w,"),
+                 pr=("verbs_kv.cpp", "void VerbsKV::post_rest()>>if (!q.active) return;"),
+                 ea=("kvsource.py", "first_layers=0 if self.eager else self.split_post"),
+                 iso=("grid.py", "if args.isolated and prev is not None:"),
+                 wc=("verbs_kv.cpp", "static void poll_tiled(>>one aligned 8-byte store"))
+    S = Seq("CPU verbs per-tile v4: the worker stores the progress word into GPU memory (GDRCopy); no relay kernel",
+            "Split posting (HPOC_SPLIT_POST=1), GDRCopy progress words (HPOC_GDR=1: mode 5, t4; =2: mode 4, t4s), "
+            "spinning worker + inline posting* (--tuned), 4 QPs, isolated requests",
+            lanes, [], marks)
+    S.box(0, 0, "once per engine: enable_gdr_progress()", [
+        "VerbsKVSource(…) calls it if HPOC_GDR;",
+        "  the engine's first call does the work:",
+        "wait_idle()   # no request in flight",
+        "gdr_open(); cudaMalloc(2 × 64 KiB)",
+        "d = its 64 KiB-aligned page",
+        "cuPointerSetAttribute(SYNC_MEMOPS, d)",
+        "zero the page (private stream)",
+        "gdr_pin_buffer(d, 64 KiB); gdr_map(…)",
+        "prog_gdr_dev = d    # device address",
+        "prog_gdr = map + (d - info.va)  # CPU, WC"],
+        [("kvsource.py", ["verbs.enable_gdr_progress()"]),
+         ("verbs_kv.cpp", ["void VerbsKV::enable_gdr_progress()", "void VerbsKV::enable_gdr_progress()>>if (p_->prog_gdr) return;",
+                           "void VerbsKV::enable_gdr_progress()>>wait_idle();", "gdr_t g = gdr_open();", "cudaMalloc(&raw, 2 * page)",
+                           "const CUdeviceptr d = ((CUdeviceptr)raw + page - 1)", "CU_POINTER_ATTRIBUTE_SYNC_MEMOPS, d)",
+                           "cudaMemsetAsync((void*)d, 0, page, zs)", "gdr_pin_buffer(g, d, page",
+                           "gdr_map(g, mh, &map, page)", "p_->prog_gdr_dev = (uint64_t*)d;",
+                           "p_->prog_gdr = (volatile uint64_t*)((char*)map + (d - info.va));"])],
+        at=[("abs", 0.0)])
+    S.box(1, 0, "pre_replay(i) → _post_now()", [
+        "cur = i % 8; seq += 1     # user set, tag",
+        "v.post_reads_tiled(…, first_layers=1)",
+        "→ VerbsKV::post_reads_tiled  # inline*",
+        "  plan_tiled(j)  # steps, chunks per step",
+        "  post_tiled_layers(layer 0):",
+        "    one signaled RDMA READ per chunk,",
+        "    history's end first, in step order;",
+        "    wr_id = layer<<32 | step, QP rr++ % 4",
+        "    ibv_post_send: one chain per QP",
+        "  submit(job)     # to the worker"],
+        [("kvsource.py", ["class VerbsKVSource>>def pre_replay", "class VerbsKVSource>>self.v.post_reads_tiled("]),
+         ("verbs_kv.cpp", ["void VerbsKV::post_reads_tiled(", "static void plan_tiled(",
+                           "static void post_tiled_layers(", "w.wr_id = ((uint64_t)l << 32)",
+                           "ibv_post_send(p->qps[q], wrs[q].data()",
+                           "void VerbsKV::post_reads_tiled(>>submit(p_, std::move(j));"])])
+    S.box(2, 0, "g.replay()", ["launch the request graph: boxes 5 to 8"], [GRAPH_REPLAY])
+    S.box(3, 2, "run_job → poll_tiled", [
+        "spins on pending, takes the job at once:",
+        "polls during g.replay() and post_rest()",
+        "until every layer is complete:",
+        "  n = ibv_poll_cq(cq, 64, wc)",
+        "  got[l][step] += 1 per CQE (wr_id)",
+        "  d = leading steps of l fully landed",
+        "  if d grew: w = seq<<32 | d",
+        "    # all steps landed: 0x7fffffff for d",
+        ("    release fence; prog_gdr[l] = w", "hl"),
+        ("    sfence  # push the WC buffer out now", "hl"),
+        ("    # one 8-byte store, one PCIe write:", "hl"),
+        ("    # seq never shows ahead of its steps", "hl"),
+        "    prog_host[l] = w   # the host word too",
+        "  layers done in order: flags_host[l] = seq",
+        "done++    # idle again: inline posting*"],
+        [("verbs_kv.cpp", ["static void worker_main(", "static void worker_main(>>while (p->pending.load(",
+                           "static void run_job(", "static void poll_tiled(",
+                           "static void poll_tiled(>>ibv_poll_cq(p->cq, 64, wc)", "got[wc[k].wr_id >> 32]",
+                           "const uint64_t w = ((uint64_t)j.seq << 32) | v;",
+                           "static void poll_tiled(>>std::atomic_thread_fence(std::memory_order_release);",
+                           "p->prog_gdr[l] = w;", "static void poll_tiled(>>_mm_sfence();",
+                           "__atomic_store_n(&p->prog_host[l], w,",
+                           "static void poll_tiled(>>__atomic_store_n(&p->flags_host[next], j.seq",
+                           "static void worker_main(>>p->done++;"])],
+        at=[("bot", 2, 0.16)])
+    S.box(4, 0, "post_replay(i) → post_rest()", [
+        "post_tiled_layers(layers 1..n-1)",
+        "  ibv_post_send: a chain per layer, QP"],
+        [("kvsource.py", ["class VerbsKVSource>>def post_replay", "self.v.post_rest()"]),
+         ("verbs_kv.cpp", ["void VerbsKV::post_rest()", "void VerbsKV::post_rest()>>post_tiled_layers("])],
+        at=[("top", 3, 0.2)])
+    S.box(5, 3, "start(): the graph's first node", [
+        "E.seq_inc(seq_dev)    # device tag = seq",
+        "then return: no progress-word reset (the",
+        "  tag tells requests apart), no relay",
+        "  kernel, no side branch"],
+        [("kvsource.py", ["class VerbsKVSource>>def start(self):", "class VerbsKVSource>>self.E.seq_inc(self.seq_dev)",
+                          'class VerbsKVSource>>if self.p4 == "tile" and (self.direct or self.gdr):']),
+         ("kvutil.cu", ["__global__ void seq_inc_kernel"])],
+        at=[("top", 4, 0.2)])
+    S.box(6, 3, "embed → per layer l: forward_cached", [
+        "x = embed(candidates' tokens)",
+        "u, v, q, k = uvqk(l, x)  # LN, GEMM, SiLU",
+        "K/V.index_copy_(q_dst, k/v)  # candidates",
+        "hstu_fwd(mode 5 or 4, kv_seq=&seq_dev,",
+        "         kv_ready=&prog_gdr_dev[l])"],
+        [EMBED, ("model.py", ["def forward_cached(", "def forward_cached(>>self.uvqk(i, x)",
+                              "K.index_copy_(0, b.q_dst, k)", "a = attn_fn(i, q, K, V, b, self)"]),
+         ("kvsource.py", ["def _p4_attn(", "return hstu_fwd(*args, kv_ready=self.v.progress_gdr_ptr() + 8 * l",
+                          "mode=(4 if self.gdr == 2 else 5)"])])
+    S.box(7, 3, "hstu_fwd: per-tile wait (box below)", [
+        "producer warp of each CTA, per K tile:",
+        "spin until the word at kv_ready, tagged",
+        "  seq, covers it (a load from GPU memory),",
+        "then TMA loads of the block's K and V"],
+        [(MAINLOOP, ["if (kv_tile_mode == 5) {", "if (kv_tile_mode == 4) {", WAIT_CALL])],
+        at=[("align", "TMA load", ("bot", 3, 0.0), 0.5)])
+    S.box(8, 3, "finish → next layer → head → end()", [
+        "x = finish(l, a, u, x)  # u·LN(a), GEMM, +x",
+        "next layer: uvqk … finish again",
+        "head(x[cand_in_q])",
+        "end(): no join (there is no side branch)"],
+        [("model.py", ["def forward_cached(>>x = self.finish(i, a, u, x)", "return self.head(x[b.cand_in_q])"]),
+         ("kvsource.py", ["class VerbsKVSource>>def end(self):",
+                          'class VerbsKVSource>>if not (self.p4 == "tile" and (self.direct or self.gdr)):'])])
+    S.arrow("db0", ("box", 1, "ibv_post_send"), ("life", 1), "doorbells", lab=(0.5, 0.0, -0.045, "center", "bottom"))
+    S.arrow("sub", ("box", 1, "submit(job)"), ("life", 2), "submit(job)", lab=(0.75, 0.0, 0.045, "center", "top"))
+    S.arrow("launch", ("box", 2, "launch"), ("life", 3), "cudaGraphLaunch", lab=(0.82, 0.0, -0.045, "center", "bottom"))
+    S.arrow("db1", ("box", 4, "ibv_post_send"), ("life", 1), "doorbells",
+            lab=(0.5, 0.0, -0.045, "center", "bottom"))
+    S.arrow("cqe", ("life", 1), ("box", 3, "ibv_poll_cq"), "CQE per chunk", lab=(0.5, 0.0, -0.045, "center", "bottom"))
+    S.arrow("prog", ("box", 3, "prog_gdr[l] = w"), ("box", 7, "spin until"), "progress word l\nGPU memory",
+            dashed=True, lab=(1.0, -0.1, -0.19, "right", "center"))
+    S.arrow("bytes", ("life", 1), ("box", 7, "TMA load"), "chunk bytes → local K/V buffer", dashed=True,
+            lab=(0.28, 0.0, 0.0, "center", "center"))
+    S.bar(0, ("top", 1, 0.0), ("bot", 4, 0.0))
+    S.bar(1, ("arr", "db0", "b", 0.0), ("arr", "bytes", "a", 0.12))
+    S.bar(2, ("arr", "sub", "b", 0.0), ("arr", "bytes", "a", 0.24), spin=True)
+    S.bar(3, ("arr", "launch", "b", 0.0), ("bot", 8, 0.0))
+    S.bottom = bottom_box_gdr(6)
+    S.notes = ["* Inline posting: the request thread posts only while the worker is idle (verbs_kv.cpp:@inl); "
+               "otherwise the worker posts the whole job in run_job (:@rj) and post_rest() returns at once (:@pr).",
+               "Boxes 1–8 run per request, for graph replays (the two eager warm-up requests post every layer up "
+               "front, kvsource.py:@ea). There is one tagged word per layer and engine, never reset: request i+1 "
+               "starts only after request i's output event (--isolated, grid.py:@iso; grid.py refuses per-tile v4 "
+               "runs without it), or its transfer would overwrite a word that request i still waits on.",
+               "The worker also still stores the host word prog_host[l] (:@hw) and the per-layer flags, so relay "
+               "(mode 3) and direct (mode 4 on the host word) sources on the same engine keep working; t4 and t4s "
+               "read neither. Two orderings are tested, not documented guarantees: the NIC's data reach GPU memory "
+               "before the worker's later store of the word, and that store never shows the new seq with the "
+               "previous request's steps (verbs_kv.cpp:@wc). tools/p4g_check.sh: no difference in 2,000 requests "
+               "per cell, bit for bit.",
+               NOTE_REFS]
+    return S
+
+
 # ---------------------------------------------------------------- drawing
 def _mods():
     import matplotlib
@@ -689,7 +869,7 @@ def render(S, out):
                 ("mem", "memory word (dashed arrow)"))]
     handles += [Lm.Line2D([], [], color=INK2, lw=0.9, label="call, launch, doorbell or completion"),
                 Lm.Line2D([], [], color=INK2, lw=0.9, ls=(0, (3.2, 2.2)),
-                          label="a value in memory that the next column reads"),
+                          label="a value in memory that another column reads"),
                 P.Patch(facecolor=BOXC["gpu"][0], edgecolor=BOXC["gpu"][1], label="activation: running"),
                 P.Patch(facecolor=BOXC["gpu"][0], edgecolor=BOXC["gpu"][1], hatch="/////",
                         label="activation: spinning or polling")]
@@ -775,7 +955,7 @@ def check(fig, rects, owned, labels, arrows_xy, bar_rects, free, leg, W, H):
 
 
 def print_refs():
-    for S in (verbs(), raw()):
+    for S in (verbs(), raw(), verbs_gdr()):
         print("==", S.title)
         for f, spec in S.refs() + list(S.bottom["marks"].values()):
             n = line_of(f, spec)
@@ -787,5 +967,6 @@ if __name__ == "__main__":
         print_refs()
         sys.exit(0)
     d = sys.argv[1] if len(sys.argv) > 1 else "docs/figs"
-    bad = render(verbs(), f"{d}/per-tile-verbs.png") + render(raw(), f"{d}/per-tile-raw.png")
+    bad = (render(verbs(), f"{d}/per-tile-verbs.png") + render(raw(), f"{d}/per-tile-raw.png") +
+           render(verbs_gdr(), f"{d}/per-tile-verbs-v4.png"))
     sys.exit(1 if bad else 0)

@@ -89,9 +89,9 @@ file:line; the bottom box is the attention's per-tile wait (§3). Schematic, not
 - **Split posting** (`HPOC_SPLIT_POST=1`, as run): only layer 0 is posted before the graph launch; the job is handed to
   the worker, which starts polling at once; after `g.replay()` the caller's hook
   [`post_replay`](../hstu_poc/kvsource.py#L485) → [`VerbsKV::post_rest`](../csrc/verbs_kv.cpp#L746) posts layers
-  1…n−1 from the request thread ([grid.py](../bench/grid.py#L272)). Only for graph replays: an eager forward can block
+  1…n−1 from the request thread ([grid.py](../bench/grid.py#L273)). Only for graph replays: an eager forward can block
   the host before a later layer's launch, so eager runs post everything up front
-  ([`eager`](../bench/grid.py#L240)).
+  ([`eager`](../bench/grid.py#L241)).
 
 **Completion** (the worker thread, spinning on its own core):
 - [`poll_tiled`](../csrc/verbs_kv.cpp#L244) polls the CQ (64 completions per call), counts completions per
@@ -183,6 +183,12 @@ request (§4.2 of results.md).
 - **Direct progress** (`HPOC_DIRECT=1`, measured in [sol.md](sol.md) §7, not part of the final implementations): the attention reads the worker's host progress word
   over PCIe (`ld.acquire.sys`, mode 4) and the relay kernel is dropped. The attention becomes up to 13 µs per layer
   slower even when it never waits ([sol.md](sol.md) §7).
+- **GDRCopy progress** (per-tile v4: `HPOC_GDR=1`, level t4, or `HPOC_GDR=2`, level t4s; after the report's runs,
+  not in its tables): the worker also stores the progress word into a GPU page mapped for the CPU with GDRCopy
+  ([`enable_gdr_progress`](../csrc/verbs_kv.cpp#L616),
+  [store](../csrc/verbs_kv.cpp#L264)), and the attention polls it in GPU memory (mode 5, or
+  mode 4 for t4s). There is no relay kernel, no side branch and no per-request reset. The sequence diagram is
+  [per-tile-verbs-v4.png](figs/per-tile-verbs-v4.png).
 
 ## 8. Correctness checks
 
