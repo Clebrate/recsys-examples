@@ -9,18 +9,18 @@ F=docs/figs
 python tools/fetch_diagrams.py $F
 python tools/per_tile_diagrams.py $F
 python tools/model_diagram.py $F
-# plain-run latency (final campaign results/p2f: host clock, isolated requests, one GPU/NIC pair): recompute, local
+# plain-run latency (final campaign results/p2final: host clock, isolated requests, one GPU/NIC pair): recompute, local
 # hit, basic CPU verbs and each mechanism's fastest implementations over the whole grid; every option and wait
 # variant on the small grid
-CMP=verbs.b.5a,verbs.t.fused,verbs.t2.tile,raw.t.fused,raw.pl.tile,gdaki.t.fused,gdaki.t.tile,proxy.t.fused
-python tools/p2f_prep.py results/p2f work/p2f
-python tools/p2t_to_p2c.py work/p2f/compare work/p2f_flat
-python tools/report_figs.py work/p2f_flat --cost $F/cost-per-user.png
-python tools/p2c_breakeven.py work/p2f_flat -o $F/breakeven.png --configs S,M,L
-python tools/p2t_report.py work/p2f/all --compare $CMP --best $F/best-impl.png --ablation $F/opt-ablation.png \
+CMP=verbs.b.5a,verbs.t.fused,verbs.t4s.tile,raw.t.fused,raw.pl.tile,gdaki.t.fused,gdaki.t.tile,proxy.t.fused
+python tools/p2f_prep.py results/p2final work/p2final
+python tools/p2t_to_p2c.py work/p2final/compare work/p2final_flat
+python tools/report_figs.py work/p2final_flat --cost $F/cost-per-user.png
+python tools/p2c_breakeven.py work/p2final_flat -o $F/breakeven.png --configs S,M,L
+python tools/p2t_report.py work/p2final/all --compare $CMP --best $F/best-impl.png --ablation $F/opt-ablation.png \
     --bound $F/rdma-vs-bound.png
 # speed of light (docs/sol.md): request timelines, latency / SoL, time split against SoL
-python tools/sol_figs.py $F work/p2f/compare
+python tools/sol_figs.py $F work/p2final/compare
 # serving: strict SLO (P5s), relaxed SLOs and saturation (P5x), shared GPU (P6s)
 python tools/p5s_report.py results/p5s -o $F/capacity.png --curves $F/latency-curves.png --queue $F/queueing.png
 python tools/p5x_report.py results/p5s results/p5x -o $F/slo-breakeven.png

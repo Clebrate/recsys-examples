@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Same-pair latency comparison of implementations measured in one results directory (host-clock means).
-    tools/tl_compare.py results/tl2 verbs.t2.tile:verbs.t.tile raw.t2.tile:raw.t.tile ...
+    tools/tl_compare.py results/tlfinal verbs.t4s.tile:verbs.t2.tile raw.pl.tile:raw.t2.tile ...
 Prints, per pair A:B, the per-cell change of A vs B (negative = A faster) and a summary (faster / tie / slower beyond
 the 0.95% run-to-run noise)."""
 import glob

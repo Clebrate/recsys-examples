@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Sequence diagrams of the per-tile fetch, for docs/per-tile-walkthrough.md and docs/rdma-101.md (schematic, not measured):
-  per-tile-verbs.png     CPU verbs: split posting (HPOC_SPLIT_POST=1), one-read relay (HPOC_RELAY=2)
-  per-tile-raw.png       raw GDAKI: post kernel in its own graph (HPOC_RAW_POST=2, HPOC_RAW_PRELAUNCH=1)
-  per-tile-verbs-v4.png  CPU verbs v4: split posting, progress words stored into GPU memory through GDRCopy, no relay
-                         (HPOC_SPLIT_POST=1, HPOC_GDR=1 | 2: levels t4 / t4s)
+  per-tile-verbs.png        CPU verbs: split posting, progress words stored into GPU memory through GDRCopy, no relay
+                            kernel (HPOC_SPLIT_POST=1, HPOC_GDR=2: level t4s; HPOC_GDR=1: t4, the gpu-scope option)
+  per-tile-raw.png          raw GDAKI: post kernel in its own graph (HPOC_RAW_POST=2, HPOC_RAW_PRELAUNCH=1)
+  per-tile-verbs-relay.png  CPU verbs, relay option: split posting (HPOC_SPLIT_POST=1), one-read relay (HPOC_RELAY=2)
 One column per thing that runs code, time flowing down (not to scale), numbered boxes in step order with each step's
 call or kernel, key lines and file:line in examples/hstu-poc. The line numbers are looked up in the source when the
 figure is drawn (patterns as in doc_anchors.py: "pattern" or "after>>pattern"), and the drawing is checked for text
@@ -162,7 +162,7 @@ WAIT_CALL = "(int n_valid_block, int masking_step)>>tile_wait(n_block);"
 
 
 def bottom_box(mode, steps_box):
-    """The per-tile wait inside hstu_fwd (every figure; bottom_box_gdr adapts it for v4); mode: 3 or 5."""
+    """The per-tile wait inside hstu_fwd (every figure; bottom_box_gdr adapts it to modes 5 and 4); mode: 3 or 5."""
     h3, h5 = ("hl", "mute") if mode == 3 else ("mute", "hl")
     return dict(
         title=f"Per-tile wait inside hstu_fwd (this figure: mode {mode}): one elected lane of each CTA's producer "
@@ -214,7 +214,7 @@ def verbs():
     marks = dict(inl=("verbs_kv.cpp", "void VerbsKV::post_reads_tiled(>>if (p_->inline_post"),
                  rj=("verbs_kv.cpp", "if (!j.posted) post_job(p, j);"),
                  r1=("kvutil.cu", "__global__ void relay_tiles_kernel("))
-    S = Seq("CPU verbs: how one request's history K/V is fetched with per-tile waits",
+    S = Seq("CPU verbs per-tile, relay option: a relay kernel copies the worker's progress word into GPU memory",
             "Split posting (HPOC_SPLIT_POST=1) and the one-read relay (HPOC_RELAY=2); a spinning worker and inline "
             "posting* (--tuned); 4 QPs (--nqp 4)", lanes, groups, marks)
     S.box(1, 0, "pre_replay(i) → _post_now()", [
@@ -439,7 +439,7 @@ def raw():
 
 
 def bottom_box_gdr(steps_box):
-    """The per-tile wait of CPU verbs v4: mode 5 (t4) or mode 4 (t4s) on the worker's word in GPU memory."""
+    """The per-tile wait of CPU verbs: mode 4 (t4s) or mode 5 (t4) on the worker's word in GPU memory."""
     b = bottom_box(5, steps_box)
     b["title"] = ("Per-tile wait inside hstu_fwd (t4: mode 5; t4s: mode 4): one elected lane of each CTA's producer "
                   "warp, before each K tile's TMA load")
@@ -479,7 +479,7 @@ def verbs_gdr():
                  ea=("kvsource.py", "first_layers=0 if self.eager else self.split_post"),
                  iso=("grid.py", "if args.isolated and prev is not None:"),
                  wc=("verbs_kv.cpp", "static void poll_tiled(>>one aligned 8-byte store"))
-    S = Seq("CPU verbs per-tile v4: the worker stores the progress word into GPU memory (GDRCopy); no relay kernel",
+    S = Seq("CPU verbs: how one request's history K/V is fetched with per-tile waits (progress word in GPU memory)",
             "Split posting (HPOC_SPLIT_POST=1), GDRCopy progress words (HPOC_GDR=1: mode 5, t4; =2: mode 4, t4s), "
             "spinning worker + inline posting* (--tuned), 4 QPs, isolated requests",
             lanes, [], marks)
@@ -604,7 +604,7 @@ def verbs_gdr():
                "otherwise the worker posts the whole job in run_job (:@rj) and post_rest() returns at once (:@pr).",
                "Boxes 1–8 run per request, for graph replays (the two eager warm-up requests post every layer up "
                "front, kvsource.py:@ea). There is one tagged word per layer and engine, never reset: request i+1 "
-               "starts only after request i's output event (--isolated, grid.py:@iso; grid.py refuses per-tile v4 "
+               "starts only after request i's output event (--isolated, grid.py:@iso; grid.py refuses such per-tile "
                "runs without it), or its transfer would overwrite a word that request i still waits on.",
                "The worker also still stores the host word prog_host[l] (:@hw) and the per-layer flags, so relay "
                "(mode 3) and direct (mode 4 on the host word) sources on the same engine keep working; t4 and t4s "
@@ -967,6 +967,6 @@ if __name__ == "__main__":
         print_refs()
         sys.exit(0)
     d = sys.argv[1] if len(sys.argv) > 1 else "docs/figs"
-    bad = (render(verbs(), f"{d}/per-tile-verbs.png") + render(raw(), f"{d}/per-tile-raw.png") +
-           render(verbs_gdr(), f"{d}/per-tile-verbs-v4.png"))
+    bad = (render(verbs_gdr(), f"{d}/per-tile-verbs.png") + render(raw(), f"{d}/per-tile-raw.png") +
+           render(verbs(), f"{d}/per-tile-verbs-relay.png"))
     sys.exit(1 if bad else 0)

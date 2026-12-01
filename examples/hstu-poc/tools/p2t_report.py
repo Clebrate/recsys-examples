@@ -26,23 +26,30 @@ TCOL = {"verbs": "#2a78d6", "raw": "#1baf7a", "gdaki": "#6250d6", "proxy": "#eda
 KV = {"S": 6 * 1024, "M": 32 * 1024, "L": 64 * 1024}
 LAYERS = {"S": 3, "M": 8, "L": 8}
 BASE = "verbs.b.5a"
-# each mechanism's per-tile wait with every option (CPU verbs: + split posting and one-read relay; raw GDAKI:
-# + exclusive queue pairs, publisher warp and post graph); without them the CPU verbs and raw GDAKI rows are ablations
-FINAL_TILE = {"verbs": "verbs.t2.tile", "raw": "raw.pl.tile", "gdaki": "gdaki.t.tile", "proxy": "proxy.t.tile"}
-ABLATED_TILE = {"verbs.t.tile": "all options, per-tile wait without split posting and one-read relay",
+# each mechanism's per-tile wait with every option (CPU verbs: + split posting and the progress word stored into GPU
+# memory through GDRCopy, read with a system-scope acquire; raw GDAKI: + exclusive queue pairs, publisher warp and
+# post graph); the other CPU verbs and raw GDAKI per-tile rows are options of these (ablations)
+FINAL_TILE = {"verbs": "verbs.t4s.tile", "raw": "raw.pl.tile", "gdaki": "gdaki.t.tile", "proxy": "proxy.t.tile"}
+ABLATED_TILE = {"verbs.t.tile": "all options, per-tile wait with a relay kernel, no split posting",
+                "verbs.t2.tile": "all options, per-tile wait with the one-read relay kernel",
+                "verbs.t4.tile": "all options, per-tile wait, gpu-scope acquire of the progress",
                 "raw.t.tile": "all options, per-tile wait without exclusive queue pairs, publisher warp and post graph",
                 "raw.t2.tile": "all options, per-tile wait without post graph"}
-PAIRS = [("raw.pl.tile", "verbs.t2.tile", "raw GDAKI per-tile vs CPU verbs per-tile"),
-         ("gdaki.t.tile", "verbs.t2.tile", "GIN-GDAKI per-tile vs CPU verbs per-tile"),
-         ("proxy.t.tile", "verbs.t2.tile", "GIN-Proxy per-tile vs CPU verbs per-tile"),
-         ("verbs.t2.tile", "verbs.t.fused", "CPU verbs per-tile vs its fused wait"),
+PAIRS = [("raw.pl.tile", "verbs.t4s.tile", "raw GDAKI per-tile vs CPU verbs per-tile"),
+         ("gdaki.t.tile", "verbs.t4s.tile", "GIN-GDAKI per-tile vs CPU verbs per-tile"),
+         ("proxy.t.tile", "verbs.t4s.tile", "GIN-Proxy per-tile vs CPU verbs per-tile"),
+         ("verbs.t4s.tile", "verbs.t.fused", "CPU verbs per-tile vs its fused wait"),
          ("raw.pl.tile", "raw.t.fused", "raw GDAKI per-tile vs its fused wait"),
          ("gdaki.t.tile", "gdaki.t.fused", "GIN-GDAKI per-tile vs its fused wait"),
          ("proxy.t.tile", "proxy.t.fused", "GIN-Proxy per-tile vs its fused wait"),
-         ("verbs.t2.tile", "verbs.t.tile", "CPU verbs per-tile: with vs without split posting and one-read relay"),
+         ("verbs.t4s.tile", "verbs.t2.tile", "CPU verbs per-tile: GPU-memory progress word vs one-read relay kernel"),
+         ("verbs.t4s.tile", "verbs.t4.tile", "CPU verbs per-tile: system-scope vs gpu-scope acquire of the progress"),
+         ("verbs.t4s.tile", "verbs.t.tile", "CPU verbs per-tile: with vs without split posting and GPU-memory progress"),
+         ("verbs.t2.tile", "verbs.t.tile", "CPU verbs per-tile with a relay kernel: with vs without split posting and one-read relay"),
          ("raw.t2.tile", "raw.t.tile", "raw GDAKI per-tile: with vs without exclusive queue pairs and publisher warp"),
          ("raw.pl.tile", "raw.t2.tile", "raw GDAKI per-tile: with vs without post graph"),
-         ("verbs.t2.tile", BASE, "CPU verbs per-tile vs basic CPU verbs"),
+         ("raw.pl.tile", "raw.t.tile", "raw GDAKI per-tile: with vs without post graph, exclusive queue pairs and publisher warp"),
+         ("verbs.t4s.tile", BASE, "CPU verbs per-tile vs basic CPU verbs"),
          ("raw.pl.tile", BASE, "raw GDAKI per-tile vs basic CPU verbs")]
 
 
@@ -153,11 +160,12 @@ def main():
     reps = [c for c in (("S", 1, 512), ("M", 1, 512), ("L", 1, 512)) if (BASE,) + c in lat]
     trs = [t for t in ("verbs", "raw", "gdaki", "proxy") if any(m.startswith(t + ".") for m in modes)]
     order = ["b.5a", "zc.5a", "spin.5a", "ac.5a", "t.5a", "t.pdl", "t.pdl_early", "t.fused", "t.tile", "t2.tile",
-             "pl.tile"]
+             "t4.tile", "t4s.tile", "pl.tile"]
     oname = {"b.5a": "basic", "zc.5a": "zero-copy descriptor only", "spin.5a": "spinning worker only",
              "ac.5a": "adaptive contexts only", "t.5a": "all options, wait kernel", "t.pdl": "all options, PDL",
              "t.pdl_early": "all options, PDL early release", "t.fused": "all options, fused wait",
              "t.tile": "all options, per-tile wait", "t2.tile": "all options, per-tile wait",
+             "t4.tile": "all options, per-tile wait", "t4s.tile": "all options, per-tile wait",
              "pl.tile": "all options, per-tile wait"}
     rowsx = [(t, o) for t in trs for o in order if any((f"{t}.{o}",) + c in lat for c in reps)]
     fig, axes = plt.subplots(1, len(reps), figsize=(3.3 * len(reps) + 1.8, 0.24 * len(rowsx) + 1.2), dpi=140,

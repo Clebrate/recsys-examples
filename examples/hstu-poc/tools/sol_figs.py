@@ -7,8 +7,8 @@
   sol-ratio.png     measured latency / SoL per history length: recompute, local hit (compute only), fastest fetch
   sol-gaps.png      fetch latency split into start (issue -> first chunk step landed), transfer (-> last landed) and
                     tail (-> output seen on the host), next to the same split at SoL (B = 1)
-Data: results/tl7 (one session: recompute, local hit, and the two per-tile implementations, CPU verbs = verbs.t2.tile
-and raw GDAKI = raw.pl.tile), the final plain-run campaign's comparison view (tools/p2f_prep.py: work/p2f/compare,
+Data: results/tlfinal (one session: recompute, local hit, and the two per-tile implementations, CPU verbs = verbs.t4s.tile
+and raw GDAKI = raw.pl.tile), the final plain-run campaign's comparison view (tools/p2f_prep.py: work/p2final/compare,
 full grid for sol-ratio; second argument)."""
 import glob
 import json
@@ -79,9 +79,9 @@ def fig_timeline(out):
              ("M", 1, 4096, (0, 150), "M, one user, 4k: transfer-bound, first 150 µs"),
              ("M", 1, 4096, "end", "M, one user, 4k: last 150 µs")]
     for ax, (c, B, L, win, title) in zip(axes, cases):
-        local = tl_rows(os.path.join(RES, "tl7", "recompute.timeline.rank0.jsonl"), "local", c, B, L)
-        verbs = tl_rows(os.path.join(RES, "tl7", "verbs.t2.tile.timeline.rank0.jsonl"), "verbs.t2.tile", c, B, L)
-        raw = tl_rows(os.path.join(RES, "tl7", "raw.pl.tile.timeline.rank0.jsonl"), "raw.pl.tile", c, B, L)
+        local = tl_rows(os.path.join(RES, "tlfinal", "recompute.timeline.rank0.jsonl"), "local", c, B, L)
+        verbs = tl_rows(os.path.join(RES, "tlfinal", "verbs.t4s.tile.timeline.rank0.jsonl"), "verbs.t4s.tile", c, B, L)
+        raw = tl_rows(os.path.join(RES, "tlfinal", "raw.pl.tile.timeline.rank0.jsonl"), "raw.pl.tile", c, B, L)
         rows = [(median_request(local), C_LOCAL, "local hit (compute only)", False),
                 (median_request(verbs), C_VERBS, "CPU verbs, per-tile", True),
                 (median_request(raw), C_RAW, "raw GDAKI, per-tile", True)]
@@ -152,7 +152,7 @@ def fig_gaps(out):
     y = 0
     ticks, labels = [], []
     for c, B, L in cells[::-1]:
-        rows = tl_rows(os.path.join(RES, "tl7", "verbs.t2.tile.timeline.rank0.jsonl"), "verbs.t2.tile", c, B, L)
+        rows = tl_rows(os.path.join(RES, "tlfinal", "verbs.t4s.tile.timeline.rank0.jsonl"), "verbs.t4s.tile", c, B, L)
         if not rows:
             continue
         first = statistics.median(min(t for l, v, t in data_events(r) if l == 0) for r in rows) / 1e3
@@ -193,7 +193,7 @@ def fig_gaps(out):
 
 if __name__ == "__main__":
     o = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "docs", "figs")
-    p2 = sys.argv[2] if len(sys.argv) > 2 else os.path.join(ROOT, "work", "p2f", "compare")
+    p2 = sys.argv[2] if len(sys.argv) > 2 else os.path.join(ROOT, "work", "p2final", "compare")
     os.makedirs(o, exist_ok=True)
     fig_timeline(o)
     fig_ratio(o, p2)

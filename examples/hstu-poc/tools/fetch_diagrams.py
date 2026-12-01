@@ -151,12 +151,13 @@ def fig_who(out):
          "block. Fused: posts those reads itself (inline posting), then launches. Per-tile: posts layer 0's chunks, "
          "launches, then posts the other layers' (chunks from the history's end, over 4 queue pairs)."),
         ("nic", "NIC", "Reads the remote host memory into GPU memory; completions land in host memory."),
-        ("cpu", "Worker thread (CPU)", "Polls the completion queue and counts what has landed, per layer "
-         "(per-tile: per chunk step). With the spinning-worker option it spins between requests."),
-        ("mem", "Progress words in host memory", "Per layer: 'layer landed' (basic, fused) or 'chunk steps landed' "
-         "(per-tile)."),
-        ("gpu", "Relay kernel (GPU, 1 thread)", "Fused and per-tile: copies the words into GPU memory for the "
-         "attention kernel. Basic: no relay; the wait kernel reads host memory over PCIe."),
+        ("cpu", "Worker thread (CPU)", "Polls the completion queue, counts what has landed per layer (per-tile: "
+         "per chunk step) and stores the progress. With the spinning-worker option it spins between requests."),
+        ("mem", "Progress words", "Basic and fused: 'layer landed' per layer, in host memory. Per-tile: 'chunk steps "
+         "landed' per layer, stored straight into GPU memory through a GDRCopy mapping (one 8-byte store)."),
+        ("gpu", "Relay kernel (GPU, 1 thread)", "Fused: copies the host words into GPU memory for the attention "
+         "kernel. Basic: none; the wait kernel reads host memory over PCIe. Per-tile: none; the attention reads the "
+         "GPU word."),
     ]
     raw = [
         ("cpu", "Request thread (CPU)", "Basic: copies the request's segment table to the GPU. Fused and per-tile "

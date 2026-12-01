@@ -4,7 +4,7 @@
     tools/sol.py ops CONFIG B L              per-operation roofline table of both workflows
     tools/sol.py grid [results/p2t]          SoL latency of every grid point vs the measured latency (markdown)
     tools/sol.py serving                     SoL serving ceilings and M/D/1 latency at the SoL service time
-    tools/sol.py vs DIR MODE[,MODE]          one session (results/tl7): recompute, local hit and the fetch
+    tools/sol.py vs DIR MODE[,MODE]          one session (results/tlfinal): recompute, local hit and the fetch
                                              implementations against their SoL (results/sol_lat/sol_vs_measured.md)
     tools/sol.py serving_md [results/p5x]    SoL serving table with the measured relaxed-target campaign
                                              (results/sol_lat/serving_sol.md)
@@ -269,7 +269,7 @@ def cmd_grid(d):
               f"{r['sol_fetch_compute']:.3f} |")
 
 
-NAMES = {"verbs.t2.tile": "CPU verbs per-tile", "raw.pl.tile": "raw GDAKI per-tile"}
+NAMES = {"verbs.t4s.tile": "CPU verbs per-tile", "raw.pl.tile": "raw GDAKI per-tile"}
 
 
 def cmd_vs(d, fetch_modes):

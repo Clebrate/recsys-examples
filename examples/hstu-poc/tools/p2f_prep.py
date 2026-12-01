@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""Final plain-run campaign (results/p2f, tools/final_grid.sh) -> the two views the report scripts read:
+"""Final plain-run campaign (results/p2final, tools/final_grid.sh) -> the two views the report scripts read:
   OUT/all      every mode, with one local-hit row per cell: the one measured in the basic CPU verbs process (same
                process and transport window as the fetch modes; the recompute process's local rows are dropped)
   OUT/compare  recompute, the local hit and the comparison set measured at every grid point: basic CPU verbs and the
                fastest implementations of each mechanism (per-tile with every option, fused wait)
-    tools/p2f_prep.py results/p2f work/p2f"""
+    tools/p2f_prep.py results/p2final work/p2final"""
 import glob
 import json
 import os
 import sys
 
-COMPARE = {"verbs.b.5a", "verbs.t.fused", "verbs.t2.tile", "raw.t.fused", "raw.pl.tile", "gdaki.t.fused",
+COMPARE = {"verbs.b.5a", "verbs.t.fused", "verbs.t4s.tile", "raw.t.fused", "raw.pl.tile", "gdaki.t.fused",
            "gdaki.t.tile", "proxy.t.fused"}
 
 

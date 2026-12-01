@@ -108,13 +108,19 @@ safely, six things must hold:
    `CU_DEVICE_ATTRIBUTE_GPU_DIRECT_RDMA_WRITES_ORDERING`. On Eos it is `OWNER` (100): the owning GPU's kernels do, so
    nothing is flushed. With `NONE`, a flush (`cuFlushGPUDirectRDMAWrites`, or a read-back by the NIC, as NVSHMEM's
    IBGDA transport does after gets) must come between the completion and the progress-word write (item 3). `OWNER`
-   covers only kernels on the owning GPU, not the CPU or other GPUs.
+   covers only kernels on the owning GPU, not the CPU or other GPUs. In CPU verbs the consuming kernel learns of the
+   completion from a word that the CPU stores into GPU memory once it has seen the CQE (§3): the data come from the
+   NIC and the word from the CPU, and that the data are in GPU memory before the word lands is tested rather than
+   documented ([per-tile-walkthrough.md](per-tile-walkthrough.md) §8).
 3. **A progress word, written with release and read with acquire.** Whoever sees the completion writes a word after
-   it with a release store (`st.release` on the GPU, `__atomic_store_n(…, __ATOMIC_RELEASE)` on the CPU); the consumer
-   reads the word with `ld.acquire` before it reads the data. The scope must contain both writer and reader: `.gpu`
-   when both run on this GPU, `.sys` when the CPU (or another GPU) writes or reads the word. The word carries the
-   request's tag (`seq << 32 | steps landed`), or it is reset for each request, so that a request never acts on its
-   predecessor's progress.
+   it with release semantics (`st.release` on the GPU; on the CPU `__atomic_store_n(…, __ATOMIC_RELEASE)`, or a
+   release fence before a plain store); the consumer reads the word with `ld.acquire` before it reads the data. The
+   scope must contain both writer and reader: `.gpu` when both run on this GPU, `.sys` when the CPU (or another GPU)
+   writes or reads the word. The word carries the request's tag (`seq << 32 | steps landed`), or it is reset for each
+   request, so that a request never acts on its predecessor's progress. A tagged word must never show the sequence
+   number of one request with the steps of the request before it. CPU verbs writes its word in GPU memory with one
+   8-byte store from the CPU (§3); that this store never shows such a mix is, like the ordering of item 2, tested
+   rather than documented.
 4. **A proxy fence before TMA.** The attention loads K/V tiles with TMA (the Tensor Memory Accelerator, Hopper's
    bulk-copy unit). TMA reads memory through the *async proxy*, which the acquire alone does not order, so after the
    acquire the thread that issues the load runs `fence.proxy.async.global`.
@@ -124,10 +130,10 @@ safely, six things must hold:
    serving ring ([results.md](results.md) §5) gives every request in flight its own KV slot.
 6. **Errors.** A failed read always produces an error CQE, and the QP then fails every later WQE. A consumer that
    spins on a progress word needs a way out, and the POC has none. In CPU verbs the worker stops at the error CQE, and
-   the relay and the attention spin forever. Raw GDAKI publishes the failed step as landed, because DOCA's wait
-   discards the error, so only the data check at the end of a grid point catches it; DOCA then stops advancing that
-   CQ's consumer index, so raw GDAKI also hangs once a later read on that QP is a full CQ ring (4096 entries) past the
-   failed one. A production path must handle errors.
+   the attention spins forever (with the relay option of §3, the relay kernel too). Raw GDAKI publishes the failed
+   step as landed, because DOCA's wait discards the error, so only the data check at the end of a grid point catches
+   it; DOCA then stops advancing that CQ's consumer index, so raw GDAKI also hangs once a later read on that QP is a
+   full CQ ring (4096 entries) past the failed one. A production path must handle errors.
 
 Without a spinning consumer there are two other ways: the host waits for the completion and then launches the work
 that uses the data (the only ordering the GPUDirect RDMA guide documents for every GPU), or a stream waits on a
@@ -144,29 +150,51 @@ diagrams of one request: [CPU verbs](figs/per-tile-verbs.png), [raw GDAKI](figs/
 | Queues | libibverbs: RC QPs (4 in the runs) sharing one CQ ([line 499](../csrc/verbs_kv.cpp#L499)); rings and doorbell records in host memory | DOCA GPUNetIO (NVIDIA's GPU-callable verbs; the copy bundled with NCCL): per QP an SQ, a CQ and a DBR in GPU memory; the NIC's doorbell page mapped into the GPU |
 | Post and doorbell | CPU request thread, inside `ibv_post_send`: one chained call, and so one doorbell, per layer and QP ([line 229](../csrc/verbs_kv.cpp#L229)). With split posting, as run, layer 0 goes before the graph launch ([`pre_replay`](../hstu_poc/kvsource.py#L458)) and layers 1 to n−1 right after it ([`post_replay`](../hstu_poc/kvsource.py#L485) → [`post_rest`](../csrc/verbs_kv.cpp#L746)). The request thread posts only while the worker thread is idle; otherwise the worker posts every layer when it takes the job | GPU post kernel, one warp per QP: [reserve](../csrc/raw_gdaki.cu#L284) SQ slots, [write](../csrc/raw_gdaki.cu#L307) the WQEs, then lane 0 marks them ready and [submits](../csrc/raw_gdaki.cu#L321): an early doorbell (relaxed MMIO store, no fence), the DBR (relaxed system-scope store), then `fence.release.gpu` and the doorbell again |
 | Completion | CPU worker thread: `ibv_poll_cq` on the host CQ, counting CQEs per layer and step ([line 278](../csrc/verbs_kv.cpp#L278)) | Publisher (lane 0 of the post kernel's last warp): once every QP warp has posted layer l, waits on each QP's ticket for the step in the GPU-memory CQ ([line 345](../csrc/raw_gdaki.cu#L345)) |
-| Publish | Worker: `prog_host[l] = seq << 32 \| steps` in pinned host memory ([line 269](../csrc/verbs_kv.cpp#L269)); relay kernel, one thread on a side branch of the request graph: reads that word over PCIe (volatile load, then `__threadfence_system()`) and writes `tsteps[l]` in GPU memory with `st.release.gpu` ([line 171](../csrc/kvutil.cu#L171)) | Publisher: `prog[l] = seq << 32 \| steps` in GPU memory with `st.release.gpu` ([line 249](../csrc/raw_gdaki.cu#L249)) |
-| Consume, per K tile | Attention: `ld.acquire.gpu` of `tsteps[l]` (mode 3, [line 558](../attn/hstu_hopper/mainloop_fwd_sm90_tma_gmma_ws.hpp#L558)), proxy fence, TMA load; the acquire and the fence are skipped when an earlier check already covers the tile | Attention: `ld.acquire.gpu` of `prog[l]` and a tag check (mode 5, [line 519](../attn/hstu_hopper/mainloop_fwd_sm90_tma_gmma_ws.hpp#L519)), proxy fence, TMA load; skipped likewise |
-| Between requests | A graph node zeroes `tsteps` ([line 504](../hstu_poc/kvsource.py#L504)) | Nothing: the tag tells requests apart |
+| Publish | Worker: `prog_gdr[l] = seq << 32 \| steps` in GPU memory, through a GDRCopy mapping (below): a release fence, one aligned 8-byte store ([line 264](../csrc/verbs_kv.cpp#L264)), then an `sfence`, the x86 store fence ([line 265](../csrc/verbs_kv.cpp#L265)) | Publisher: `prog[l] = seq << 32 \| steps` in GPU memory with `st.release.gpu` ([line 249](../csrc/raw_gdaki.cu#L249)) |
+| Consume, per K tile | Attention: `ld.acquire.sys` of that word and a tag check (mode 4, [line 539](../attn/hstu_hopper/mainloop_fwd_sm90_tma_gmma_ws.hpp#L539)), proxy fence, TMA load; the acquire and the fence are skipped when an earlier check already covers the tile | Attention: `ld.acquire.gpu` of `prog[l]` and a tag check (mode 5, [line 519](../attn/hstu_hopper/mainloop_fwd_sm90_tma_gmma_ws.hpp#L519)), proxy fence, TMA load; skipped likewise |
+| Between requests | Nothing: the tag tells requests apart; the request graph runs only [`seq_inc`](../csrc/kvutil.cu#L92) before the forward ([line 501](../hstu_poc/kvsource.py#L501)) | Nothing: the tag tells requests apart |
 
-**Both paths run a GPU helper kernel, for different jobs:** in raw GDAKI it does all of the RDMA work; in CPU verbs it
-only relays the progress word, which is faster than letting the attention read host memory.
+**Raw GDAKI runs a GPU helper kernel, CPU verbs runs none:** in raw GDAKI the helper does all of the RDMA work; in CPU
+verbs the CPU does all of it, down to writing the progress word into GPU memory.
 - In **raw GDAKI** the helper *is* the RDMA engine: the post kernel posts, rings the doorbells, polls the completions
   and publishes. It runs in its own two-node graph on its own high-priority stream, launched from C++ just before the
   request graph ([line 578](../hstu_poc/kvsource.py#L578)), so the
   first reads leave before the request graph starts.
-- In **CPU verbs** the CPU does all of the RDMA work. The relay kernel only moves the progress word from host memory
-  to GPU memory, because the completions arrive in a host-memory CQ that a CPU thread polls. The attention can read
-  the host word itself over PCIe, but that is slower (up to +11%, [sol.md](sol.md) §7). Having the CPU write the
-  word straight into GPU memory removes the relay. That came after the report's runs as per-tile v4: the worker also
-  stores the word through a GDRCopy mapping of a GPU page and the attention polls it there (`HPOC_GDR=1`, level t4,
-  wait mode 5; `HPOC_GDR=2`, level t4s, the system-scope acquire of mode 4; sequence diagram:
-  [per-tile-verbs-v4.png](figs/per-tile-verbs-v4.png)). Measured on one GPU/NIC pair, it is
-  never slower than the relay and up to 3% faster on the smallest requests (6–21 µs per request); it is not in the
-  report's tables.
+- In **CPU verbs** the completions arrive in a host-memory CQ that a CPU thread polls, and that thread, the worker,
+  also writes the progress word into GPU memory. It does so through *GDRCopy*, a library and kernel driver that maps
+  GPU memory into a CPU process through *BAR1*, the GPU's PCIe memory window. The mapping is *write-combined*: the CPU
+  gathers stores to it in a write-combining buffer and sends them to the GPU as PCIe writes, in no fixed order with
+  its other stores, until a fence such as `sfence` drains the buffer, so the worker's `sfence` sends each word at
+  once. Once per engine, [`VerbsKV::enable_gdr_progress`](../csrc/verbs_kv.cpp#L616)
+  allocates a 64 KiB GPU page, aligned as `gdr_map` needs, sets `CU_POINTER_ATTRIBUTE_SYNC_MEMOPS` on it (CUDA's
+  memory operations on the page then synchronize with accesses through BAR1), zeroes it, pins it (`gdr_pin_buffer`)
+  and maps it for the CPU (`gdr_map`); layer l's word sits at byte 8·l. Acting on the word relies on the two
+  orderings of §2 (items 2 and 3) that are tested rather than documented.
+- **Options of CPU verbs' progress path** (the full list: [per-tile-walkthrough.md](per-tile-walkthrough.md) §7),
+  each measured in [sol.md](sol.md) §7 as a change from the implementation above (level t4s there):
+  - **The one-read relay** (level t2): the worker writes its word only to pinned host memory, `prog_host[l]`. A
+    one-thread relay kernel on a side branch of the request graph reads that word over PCIe (volatile load, then
+    `__threadfence_system()`) and writes `tsteps[l]` in GPU memory with `st.release.gpu`
+    ([line 171](../csrc/kvutil.cu#L171)); the attention polls
+    `tsteps[l]` with `ld.acquire.gpu` (mode 3,
+    [line 558](../attn/hstu_hopper/mainloop_fwd_sm90_tma_gmma_ws.hpp#L558)). A graph
+    node zeroes `tsteps` every request ([line 504](../hstu_poc/kvsource.py#L504)),
+    and the graph joins the side branch at its end (sequence diagram:
+    [CPU verbs with the relay option](figs/per-tile-verbs-relay.png)). Latency change: slower at 4 of the 24 cells,
+    by 2.2–3.0% (S 0.5k and 1k, M and L 0.5k, one user; at most 22 µs, L, one user, 0.5k), and a tie at the other 20.
+  - **The attention reading the host word** (level t3): the worker writes only `prog_host[l]`, and the attention
+    polls it directly, without a relay, so every poll of its load warp is a PCIe read. Latency change: slower at 14
+    of the 24 cells, by up to 14.3% (L, one user, 0.5k: 108 µs) and 9.6% (S, eight users, 0.5k), and a tie at the
+    other 10 (within 0.4%).
+  - **The gpu-scope acquire** (level t4): the attention reads the same word in GPU memory with `ld.acquire.gpu`
+    (mode 5, raw GDAKI's wait). The PTX memory model does not specify that a gpu-scope acquire synchronizes with a CPU
+    thread's store (§2, item 3), so this option rests on the tests. Latency change: a tie at all 24 cells (from 0.9%
+    faster at S, one user, 1k to 0.6% slower at L, one user, 0.5k).
 - **`post_replay` posts layers 1 to n−1.** It is the second half of the posting: `ibv_post_send` writes the WQEs
   and rings the doorbell itself. The posting is split so that the graph launch does not wait until every layer has
-  been posted (split posting: the graph launches 3–19 µs earlier, and single-user requests at 0.5k are up to
-  1.3% faster, [sol.md](sol.md) §7).
+  been posted: posting every layer before the launch (level g4s) delays the launch by 2–84 µs; latency change: slower
+  at 2 of the 24 cells (S, one user, 0.5k: 1.6%, 3.2 µs; M, one user, 0.5k: 1.1%, 6.5 µs) and a tie at the other 22
+  (within 0.5%) ([sol.md](sol.md) §7).
 - **Who rings raw GDAKI's doorbell** is chosen by DOCA when the QPs are created. The POC asks for `AUTO`
   ([line 411](../csrc/raw_gdaki.cu#L411)), which picks
   GPU-rung doorbells if the NIC's doorbell page can be mapped into the GPU, and a CPU proxy otherwise. A CPU proxy
@@ -309,10 +337,11 @@ backends); transfers are READs or WRITEs.
   remote end.
 - **Worth watching for production: NIXL**, the integration point for inference serving. Its host-API READ supports a
   GPU-free store today (from the code; not run here); it is CPU-posted, so it belongs with CPU verbs, and per-tile
-  waits would still need a relay. Once the UCX and NIXL get pull requests land, a NIXL GPU-side get would be a
-  maintained version of raw GDAKI, for stores that have GPUs. A cheap check of the host path is `nixlbench --op_type
-  READ --initiator_seg_type VRAM --target_seg_type DRAM`, run on both nodes with `--runtime_type ASIO --asio_address
-  <target-ip> --asio_port <port>` (or against an etcd server).
+  waits would need a CPU thread that turns its completions into progress words in GPU memory, as the CPU verbs worker
+  does (§3). Once the UCX and NIXL get pull requests land, a NIXL GPU-side get would be a maintained version of raw
+  GDAKI, for stores that have GPUs. A cheap check of the host path is `nixlbench --op_type READ --initiator_seg_type
+  VRAM --target_seg_type DRAM`, run on both nodes with `--runtime_type ASIO --asio_address <target-ip> --asio_port
+  <port>` (or against an etcd server).
 
 ## Sources
 
