@@ -6,7 +6,7 @@
 #  2. No delay, many requests: each request is posted and consumed as in the measurements (layer 0 before the graph
 #     launch, the rest right after it), KV rows zeroed before each; every output must equal the reference bit for bit.
 #     A progress word that ever reached the GPU before the data it reports would show up as a difference.
-#   tools/p4g_check.sh JOB > logs/p4g_check.log      (P4G_CELLS / P4G_STRESS_CELLS: config:B:L ..., P4G_TRIALS)
+#   tools/p4g_check.sh JOB > logs/p4g_check_v20.log      (P4G_CELLS / P4G_STRESS_CELLS: config:B:L ..., P4G_TRIALS)
 set -u
 J=$1
 D=/lustre/fsw/coreai_devtech_all/junyiq

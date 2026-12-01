@@ -5,7 +5,7 @@
 # directory rebuilds in place when its sources change, so ext_v18 is not reused with later sources).
 # Posting is delayed by 2 ms and the KV rows are zeroed before each request: every variant must give the
 # output of the wait kernel without delay bit for bit; 'nowait' (no wait at all) must differ.
-#   tools/p4f_check.sh JOB > logs/p4f_check.log        (P4F_CELLS overrides the cells: config:B:L ...)
+#   tools/p4f_check.sh JOB > logs/p4f_check_v20.log        (P4F_CELLS overrides the cells: config:B:L ...)
 set -u
 J=$1
 D=/lustre/fsw/coreai_devtech_all/junyiq

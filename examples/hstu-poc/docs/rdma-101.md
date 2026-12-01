@@ -46,13 +46,13 @@ sequenceDiagram
 NIC their address translation) and sends the requester the address and `rkey`. The requester registers its landing
 buffer, which is GPU memory. The NIC reaches it through *GPUDirect RDMA* (the NIC reads and writes GPU memory directly
 over PCIe), via the `nvidia_peermem` kernel module, since Eos (driver 535, kernel 5.15) offers no dma-buf path
-([CPU verbs](../csrc/verbs_kv.cpp#L500),
+([CPU verbs](../csrc/verbs_kv.cpp#L527),
 [raw GDAKI](../csrc/raw_gdaki.cu#L396)). Each side creates a CQ and a
 reliable-connected (RC) QP and moves it through the states RESET → INIT → RTR (ready to receive) → RTS (ready to send),
 after exchanging QP numbers and port addresses out of band (the POC starts both packet sequence numbers at 0). Two QP
 attributes cap the reads in flight per QP, `max_rd_atomic` on the requester and `max_dest_rd_atomic` on the responder:
-16 in both paths (CPU verbs [line 558](../csrc/verbs_kv.cpp#L558) and
-[line 577](../csrc/verbs_kv.cpp#L577), raw GDAKI
+16 in both paths (CPU verbs [line 585](../csrc/verbs_kv.cpp#L585) and
+[line 604](../csrc/verbs_kv.cpp#L604), raw GDAKI
 [line 481](../csrc/raw_gdaki.cu#L481) and
 [line 487](../csrc/raw_gdaki.cu#L487)), which is one reason to use several
 QPs. After setup the store's CPU does nothing per read.
@@ -89,7 +89,7 @@ is free again once a later CQE of the same QP has been seen.
 index; rdma-core also writes the index to the CQ's doorbell record so that the NIC may reuse the slots (the one-entry
 GPU CQs of NVSHMEM's IBGDA and UCX ignore overrun instead). `ibv_poll_cq` maps the WQE index back to the caller's
 `wr_id`, the 64-bit tag given at posting (the POC's CPU verbs path uses `layer << 32 | step`,
-[line 203](../csrc/verbs_kv.cpp#L203)). GPU-side code waits for the CQE of the WQE index
+[line 213](../csrc/verbs_kv.cpp#L213)). GPU-side code waits for the CQE of the WQE index
 it needs (its *ticket*): raw GDAKI signals every WQE, so DOCA goes straight to the CQ slot that the ticket names and
 waits for its owner bit.
 
@@ -120,7 +120,7 @@ safely, six things must hold:
    acquire the thread that issues the load runs `fence.proxy.async.global`.
 5. **Buffer reuse.** The next request may overwrite the landing buffer and the progress words only once this
    request's attention has read them. Plain runs (one request at a time, [results.md](results.md) §2.5) wait on the
-   host between requests (`--isolated`, [line 253](../bench/grid.py#L253)); the
+   host between requests (`--isolated`, [line 264](../bench/grid.py#L264)); the
    serving ring ([results.md](results.md) §5) gives every request in flight its own KV slot.
 6. **Errors.** A failed read always produces an error CQE, and the QP then fails every later WQE. A consumer that
    spins on a progress word needs a way out, and the POC has none. In CPU verbs the worker stops at the error CQE, and
@@ -141,23 +141,27 @@ diagrams of one request: [CPU verbs](figs/per-tile-verbs.png), [raw GDAKI](figs/
 
 | Step | CPU verbs, per-tile | Raw GDAKI, per-tile |
 |---|---|---|
-| Queues | libibverbs: RC QPs (4 in the runs) sharing one CQ ([line 472](../csrc/verbs_kv.cpp#L472)); rings and doorbell records in host memory | DOCA GPUNetIO (NVIDIA's GPU-callable verbs; the copy bundled with NCCL): per QP an SQ, a CQ and a DBR in GPU memory; the NIC's doorbell page mapped into the GPU |
-| Post and doorbell | CPU request thread, inside `ibv_post_send`: one chained call, and so one doorbell, per layer and QP ([line 219](../csrc/verbs_kv.cpp#L219)). With split posting, as run, layer 0 goes before the graph launch ([`pre_replay`](../hstu_poc/kvsource.py#L453)) and layers 1 to n−1 right after it ([`post_replay`](../hstu_poc/kvsource.py#L473) → [`post_rest`](../csrc/verbs_kv.cpp#L661)). The request thread posts only while the worker thread is idle; otherwise the worker posts every layer when it takes the job | GPU post kernel, one warp per QP: [reserve](../csrc/raw_gdaki.cu#L284) SQ slots, [write](../csrc/raw_gdaki.cu#L307) the WQEs, then lane 0 marks them ready and [submits](../csrc/raw_gdaki.cu#L321): an early doorbell (relaxed MMIO store, no fence), the DBR (relaxed system-scope store), then `fence.release.gpu` and the doorbell again |
-| Completion | CPU worker thread: `ibv_poll_cq` on the host CQ, counting CQEs per layer and step ([line 256](../csrc/verbs_kv.cpp#L256)) | Publisher (lane 0 of the post kernel's last warp): once every QP warp has posted layer l, waits on each QP's ticket for the step in the GPU-memory CQ ([line 345](../csrc/raw_gdaki.cu#L345)) |
-| Publish | Worker: `prog_host[l] = seq << 32 \| steps` in pinned host memory ([line 247](../csrc/verbs_kv.cpp#L247)); relay kernel, one thread on a side branch of the request graph: reads that word over PCIe (volatile load, then `__threadfence_system()`) and writes `tsteps[l]` in GPU memory with `st.release.gpu` ([line 171](../csrc/kvutil.cu#L171)) | Publisher: `prog[l] = seq << 32 \| steps` in GPU memory with `st.release.gpu` ([line 249](../csrc/raw_gdaki.cu#L249)) |
+| Queues | libibverbs: RC QPs (4 in the runs) sharing one CQ ([line 499](../csrc/verbs_kv.cpp#L499)); rings and doorbell records in host memory | DOCA GPUNetIO (NVIDIA's GPU-callable verbs; the copy bundled with NCCL): per QP an SQ, a CQ and a DBR in GPU memory; the NIC's doorbell page mapped into the GPU |
+| Post and doorbell | CPU request thread, inside `ibv_post_send`: one chained call, and so one doorbell, per layer and QP ([line 229](../csrc/verbs_kv.cpp#L229)). With split posting, as run, layer 0 goes before the graph launch ([`pre_replay`](../hstu_poc/kvsource.py#L458)) and layers 1 to n−1 right after it ([`post_replay`](../hstu_poc/kvsource.py#L485) → [`post_rest`](../csrc/verbs_kv.cpp#L746)). The request thread posts only while the worker thread is idle; otherwise the worker posts every layer when it takes the job | GPU post kernel, one warp per QP: [reserve](../csrc/raw_gdaki.cu#L284) SQ slots, [write](../csrc/raw_gdaki.cu#L307) the WQEs, then lane 0 marks them ready and [submits](../csrc/raw_gdaki.cu#L321): an early doorbell (relaxed MMIO store, no fence), the DBR (relaxed system-scope store), then `fence.release.gpu` and the doorbell again |
+| Completion | CPU worker thread: `ibv_poll_cq` on the host CQ, counting CQEs per layer and step ([line 278](../csrc/verbs_kv.cpp#L278)) | Publisher (lane 0 of the post kernel's last warp): once every QP warp has posted layer l, waits on each QP's ticket for the step in the GPU-memory CQ ([line 345](../csrc/raw_gdaki.cu#L345)) |
+| Publish | Worker: `prog_host[l] = seq << 32 \| steps` in pinned host memory ([line 269](../csrc/verbs_kv.cpp#L269)); relay kernel, one thread on a side branch of the request graph: reads that word over PCIe (volatile load, then `__threadfence_system()`) and writes `tsteps[l]` in GPU memory with `st.release.gpu` ([line 171](../csrc/kvutil.cu#L171)) | Publisher: `prog[l] = seq << 32 \| steps` in GPU memory with `st.release.gpu` ([line 249](../csrc/raw_gdaki.cu#L249)) |
 | Consume, per K tile | Attention: `ld.acquire.gpu` of `tsteps[l]` (mode 3, [line 558](../attn/hstu_hopper/mainloop_fwd_sm90_tma_gmma_ws.hpp#L558)), proxy fence, TMA load; the acquire and the fence are skipped when an earlier check already covers the tile | Attention: `ld.acquire.gpu` of `prog[l]` and a tag check (mode 5, [line 519](../attn/hstu_hopper/mainloop_fwd_sm90_tma_gmma_ws.hpp#L519)), proxy fence, TMA load; skipped likewise |
-| Between requests | A graph node zeroes `tsteps` ([line 492](../hstu_poc/kvsource.py#L492)) | Nothing: the tag tells requests apart |
+| Between requests | A graph node zeroes `tsteps` ([line 504](../hstu_poc/kvsource.py#L504)) | Nothing: the tag tells requests apart |
 
 **Both paths run a GPU helper kernel, for different jobs:** in raw GDAKI it does all of the RDMA work; in CPU verbs it
 only relays the progress word, which is faster than letting the attention read host memory.
 - In **raw GDAKI** the helper *is* the RDMA engine: the post kernel posts, rings the doorbells, polls the completions
   and publishes. It runs in its own two-node graph on its own high-priority stream, launched from C++ just before the
-  request graph ([line 566](../hstu_poc/kvsource.py#L566)), so the
+  request graph ([line 578](../hstu_poc/kvsource.py#L578)), so the
   first reads leave before the request graph starts.
 - In **CPU verbs** the CPU does all of the RDMA work. The relay kernel only moves the progress word from host memory
   to GPU memory, because the completions arrive in a host-memory CQ that a CPU thread polls. The attention can read
   the host word itself over PCIe, but that is slower (up to +11%, [sol.md](sol.md) §7). Having the CPU write the
-  word straight into GPU memory (GDRCopy) would remove the relay; it was not measured.
+  word straight into GPU memory removes the relay. That came after the report's runs as per-tile v4: the worker also
+  stores the word through a GDRCopy mapping of a GPU page and the attention polls it there (`HPOC_GDR=1`, level t4,
+  wait mode 5; `HPOC_GDR=2`, level t4s, the system-scope acquire of mode 4). Measured on one GPU/NIC pair, it is
+  never slower than the relay and up to 3% faster on the smallest requests (6–21 µs per request); it is not in the
+  report's tables.
 - **`post_replay` posts layers 1 to n−1.** It is the second half of the posting: `ibv_post_send` writes the WQEs
   and rings the doorbell itself. The posting is split so that the graph launch does not wait until every layer has
   been posted (split posting: the graph launches 3–19 µs earlier, and single-user requests at 0.5k are up to

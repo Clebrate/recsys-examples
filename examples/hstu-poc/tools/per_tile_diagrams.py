@@ -247,7 +247,7 @@ def verbs():
         [("verbs_kv.cpp", ["static void worker_main(", "static void worker_main(>>while (p->pending.load(",
                            "static void run_job(", "static void poll_tiled(",
                            "static void poll_tiled(>>ibv_poll_cq(p->cq, 64, wc)", "got[wc[k].wr_id >> 32]",
-                           "&p->prog_host[l], ((uint64_t)j.seq << 32)",
+                           "__atomic_store_n(&p->prog_host[l], w,",
                            "static void poll_tiled(>>__atomic_store_n(&p->flags_host[next], j.seq",
                            "static void worker_main(>>p->done++;"])],
         at=[("bot", 2, 0.16)])

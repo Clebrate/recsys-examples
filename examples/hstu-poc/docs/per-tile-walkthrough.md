@@ -36,11 +36,11 @@ Rendered sequence diagrams of one request, at the level of kernels and calls wit
 
 ## 2. The plan: segments, chunks and steps
 
-- [`RemoteKV.setup`](../hstu_poc/kvsource.py#L249) builds, per request variant, the **segment table**: per layer, per
-  user, one K and one V segment `[remote offset, local offset, bytes, user]` ([line 276](../hstu_poc/kvsource.py#L276)).
+- [`RemoteKV.setup`](../hstu_poc/kvsource.py#L252) builds, per request variant, the **segment table**: per layer, per
+  user, one K and one V segment `[remote offset, local offset, bytes, user]` ([line 279](../hstu_poc/kvsource.py#L279)).
   User u's history of layer l is two contiguous byte ranges, locally rows `[k_off[u], k_off[u] + L_u)` of the layer's
   K and V buffers, remotely the user's slot in the store.
-- [`RemoteKV._tile_setup`](../hstu_poc/kvsource.py#L301) picks the chunk size: `tile_rows` = max(128, enough rows that
+- [`RemoteKV._tile_setup`](../hstu_poc/kvsource.py#L304) picks the chunk size: `tile_rows` = max(128, enough rows that
   the request posts at most `max_tile_wrs = 2048` reads), rounded up to 64; `tile_bytes = tile_rows × H × d × 2`;
   `tile_steps = ceil(max L / tile_rows)`.
 - **Step k of layer l** is chunk k of every segment of the layer, counted from the segment's end: bytes
@@ -78,32 +78,32 @@ Rendered sequence diagrams of one request, at the level of kernels and calls wit
 file:line; the bottom box is the attention's per-tile wait (§3). Schematic, not to scale.*
 
 **Posting** (request thread, before and right after the graph launch):
-- [`VerbsKVSource.pre_replay`](../hstu_poc/kvsource.py#L453) bumps the request's sequence number and calls
-  [`_post_now`](../hstu_poc/kvsource.py#L480) →
-  [`VerbsKV::post_reads_tiled`](../csrc/verbs_kv.cpp#L627).
-- [`plan_tiled`](../csrc/verbs_kv.cpp#L149) computes, for every layer, the number of steps and the number of chunks per
-  step (what the worker will count). [`post_tiled_layers`](../csrc/verbs_kv.cpp#L168) builds one RDMA READ per chunk,
+- [`VerbsKVSource.pre_replay`](../hstu_poc/kvsource.py#L458) bumps the request's sequence number and calls
+  [`_post_now`](../hstu_poc/kvsource.py#L492) →
+  [`VerbsKV::post_reads_tiled`](../csrc/verbs_kv.cpp#L712).
+- [`plan_tiled`](../csrc/verbs_kv.cpp#L159) computes, for every layer, the number of steps and the number of chunks per
+  step (what the worker will count). [`post_tiled_layers`](../csrc/verbs_kv.cpp#L178) builds one RDMA READ per chunk,
   in step order, `wr_id = layer << 32 | step`, every read signaled, chunks spread round-robin over the 4 queue pairs,
   and posts one chained `ibv_post_send` per layer and queue pair.
 - **Inline posting** (`--tuned`): when the worker is idle, the request thread posts itself (no hand-off).
 - **Split posting** (`HPOC_SPLIT_POST=1`, as run): only layer 0 is posted before the graph launch; the job is handed to
   the worker, which starts polling at once; after `g.replay()` the caller's hook
-  [`post_replay`](../hstu_poc/kvsource.py#L473) → [`VerbsKV::post_rest`](../csrc/verbs_kv.cpp#L661) posts layers
-  1…n−1 from the request thread ([grid.py](../bench/grid.py#L261)). Only for graph replays: an eager forward can block
+  [`post_replay`](../hstu_poc/kvsource.py#L485) → [`VerbsKV::post_rest`](../csrc/verbs_kv.cpp#L746) posts layers
+  1…n−1 from the request thread ([grid.py](../bench/grid.py#L272)). Only for graph replays: an eager forward can block
   the host before a later layer's launch, so eager runs post everything up front
-  ([`eager`](../bench/grid.py#L229)).
+  ([`eager`](../bench/grid.py#L240)).
 
 **Completion** (the worker thread, spinning on its own core):
-- [`poll_tiled`](../csrc/verbs_kv.cpp#L234) polls the CQ (64 completions per call), counts completions per
+- [`poll_tiled`](../csrc/verbs_kv.cpp#L244) polls the CQ (64 completions per call), counts completions per
   (layer, step), and whenever the contiguous prefix of complete steps of a layer grows, stores
   `prog_host[l] = seq << 32 | steps` into pinned, GPU-mapped host memory; a complete layer is stored as 0x7fffffff
-  ([line 246](../csrc/verbs_kv.cpp#L246)) and its basic flag `flags[l] = seq` is set as well
-  ([line 252](../csrc/verbs_kv.cpp#L252)).
+  ([line 256](../csrc/verbs_kv.cpp#L256)) and its basic flag `flags[l] = seq` is set as well
+  ([line 274](../csrc/verbs_kv.cpp#L274)).
 
-**GPU side of the graph** ([`VerbsKVSource.start`](../hstu_poc/kvsource.py#L487)):
+**GPU side of the graph** ([`VerbsKVSource.start`](../hstu_poc/kvsource.py#L499)):
 - `seq_inc` ([kernel](../csrc/kvutil.cu#L92)) bumps the device copy of the sequence number;
 - `tsteps.zero_()` resets the device progress words;
-- on a side branch ([`p4_fork`](../hstu_poc/kvsource.py#L213), stream from
+- on a side branch ([`p4_fork`](../hstu_poc/kvsource.py#L216), stream from
   [`side_stream`](../hstu_poc/kvsource.py#L18)), a 1-thread relay kernel copies the host progress into `tsteps[l]`. As run
   (`HPOC_RELAY=2`), the **one-read relay** [`relay_tiles2_kernel`](../csrc/kvutil.cu#L158) reads only the
   progress word, which marks a complete layer; the default relay
@@ -132,10 +132,10 @@ a publisher warp.
   kernel, which starts with the request, on purpose: a separate polling kernel launched after the posts can find
   every SM occupied by attention CTAs spinning on its progress (B = 32) and never run.
 - **Launch** (`HPOC_RAW_PRELAUNCH=1`, as run). The kernel sits in its own two-node graph (bump a request counter,
-  post), captured once ([`capture_post`](../hstu_poc/kvsource.py#L577)) and launched from C++ on its own
+  post), captured once ([`capture_post`](../hstu_poc/kvsource.py#L589)) and launched from C++ on its own
   high-priority stream right before the request graph
-  ([`post_now`](../hstu_poc/kvsource.py#L561),
-  [`graph_launch`](../csrc/bindings.cpp#L282)). It reads the request's segment-table index from
+  ([`post_now`](../hstu_poc/kvsource.py#L573),
+  [`graph_launch`](../csrc/bindings.cpp#L287)). It reads the request's segment-table index from
   pinned host memory (zero-copy descriptor), so no per-request copy precedes it, and publishes sequence-tagged 64-bit
   progress words (`raw_publish` with `prog`) that the request graph never resets; the attention waits on them with
   [mode 5](../attn/hstu_hopper/mainloop_fwd_sm90_tma_gmma_ws.hpp#L510).
@@ -147,7 +147,7 @@ publishing sequence-tagged progress (attention mode 5). Schematic, not to scale.
 
 The two options it is built from, each measured in [sol.md](sol.md) §7:
 - Without `HPOC_RAW_PRELAUNCH`, the same kernel runs on a side branch at the start of the request graph
-  ([`_gdaki_start`](../hstu_poc/kvsource.py#L323) → [`RawGdakiSource.post`](../hstu_poc/kvsource.py#L599) →
+  ([`_gdaki_start`](../hstu_poc/kvsource.py#L326) → [`RawGdakiSource.post`](../hstu_poc/kvsource.py#L611) →
   [`RawGdaki::post_gets_tiled`](../csrc/raw_gdaki.cu#L521)), publishes `tsteps[l]` (attention mode 3) and is
   joined at the end of the graph.
 - Without `HPOC_RAW_POST=2`, [`raw_post_tiled_kernel`](../csrc/raw_gdaki.cu#L142) posts the same chunks in
