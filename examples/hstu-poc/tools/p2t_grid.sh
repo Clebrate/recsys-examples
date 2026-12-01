@@ -48,6 +48,8 @@ for m in $MODES; do
       t2) O="--tuned"; X=(-e HPOC_SPLIT_POST=1 -e HPOC_RELAY=2 -e HPOC_RAW_POST=2) ;;
       t4) O="--tuned"; X=(-e HPOC_SPLIT_POST=1 -e HPOC_GDR=1 -e HPOC_RAW_POST=2) ;;   # CPU verbs: GDRCopy progress, no relay (mode 5)
       t4s) O="--tuned"; X=(-e HPOC_SPLIT_POST=1 -e HPOC_GDR=2 -e HPOC_RAW_POST=2) ;;  # the same, system-scope acquire (mode 4)
+      g4s) O="--tuned"; X=(-e HPOC_GDR=2 -e HPOC_RAW_POST=2) ;;   # the GPU-memory word (system scope) without split posting
+      t4sr) O="--tuned"; X=(-e HPOC_SPLIT_POST=1 -e HPOC_GDR=2 -e HPOC_RAW_POST=2 -e HPOC_TILE_RELOAD=1) ;;   # t4s, progress reloaded at every tile
       pl) O="--tuned"; X=(-e HPOC_RAW_POST=2 -e HPOC_RAW_PRELAUNCH=1) ;; *) O="" ;; esac   # pl: raw GDAKI v3
     MD=$m; case " ${P2T_PAIR_LOCAL:-} " in *" $m "*) MD=local,$m ;; esac
     run $S -j $J -n 1 -e NCCL_RMA_DISABLE=1 -e OMP_NUM_THREADS=16 -e HPOC_ATTN_BUILD_DIR=$AB "${E[@]}" "${X[@]}" -- python bench/p2.py $TR --label $m \

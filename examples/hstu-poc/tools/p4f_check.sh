@@ -1,11 +1,10 @@
 #!/bin/bash
 # Slow-producer correctness check (bench/p4_check.py) of the implementations of the final plain-run campaign
-# (results/p2f) and of the per-tile options of the timeline session (results/tl7). Those ran ext_v18 / attn_v6
-# (sources up to 1196d77, as logs/p4f_check.log); the default is now the current build, ext_v20 / attn_v6 (a build
-# directory rebuilds in place when its sources change, so ext_v18 is not reused with later sources).
-# Posting is delayed by 2 ms and the KV rows are zeroed before each request: every variant must give the
-# output of the wait kernel without delay bit for bit; 'nowait' (no wait at all) must differ.
-#   tools/p4f_check.sh JOB > logs/p4f_check_v20.log        (P4F_CELLS overrides the cells: config:B:L ...)
+# (results/p2final) and of the per-tile options of the timeline session (results/tlfinal), with their builds
+# (ext_v20 / attn_v6). Posting is delayed by 2 ms and the KV rows are zeroed before each request: every variant must
+# give the output of the wait kernel without delay bit for bit; 'nowait' (no wait at all) must differ.
+# (logs/p4f_check.log: the same check of the previous campaign's implementations, builds ext_v18 / attn_v6.)
+#   tools/p4f_check.sh JOB > logs/p4f_check_final.log        (P4F_CELLS overrides the cells: config:B:L ...)
 set -u
 J=$1
 D=/lustre/fsw/coreai_devtech_all/junyiq
@@ -18,17 +17,20 @@ F='NCCL INFO|UserWarning|warn|UMEM|umem|DMABUF'
 CELLS=${P4F_CELLS:-"M:2:4096 S:1:1024 L:1:512"}
 # level name (modes of tools/p2t_grid.sh and tools/tl_grid.sh), transport, options beyond --tuned, variants
 RUNS=(
-  "verbs.t   verbs -                                                  5a,fused,tile,nowait"
-  "verbs.sp  verbs HPOC_SPLIT_POST=1                                  5a,tile"
-  "verbs.rl  verbs HPOC_RELAY=2                                       5a,tile"
-  "verbs.t2  verbs HPOC_SPLIT_POST=1,HPOC_RELAY=2                     5a,tile"
-  "verbs.t2r verbs HPOC_SPLIT_POST=1,HPOC_RELAY=2,HPOC_TILE_RELOAD=1  5a,tile"
-  "verbs.t3  verbs HPOC_SPLIT_POST=1,HPOC_DIRECT=1                    5a,tile"
-  "raw.t     raw   -                                                  5a,fused,tile,nowait"
-  "raw.t2    raw   HPOC_RAW_POST=2                                    5a,tile"
-  "raw.pl    raw   HPOC_RAW_POST=2,HPOC_RAW_PRELAUNCH=1               5a,tile"
-  "gdaki.t   gin   NCCL_GIN_TYPE=3                                    5a,fused,tile,nowait"
-  "proxy.t   gin   NCCL_GIN_TYPE=2                                    5a,fused,tile"
+  "verbs.t    verbs -                                                  5a,fused,tile,nowait"
+  "verbs.sp   verbs HPOC_SPLIT_POST=1                                  5a,tile"
+  "verbs.rl   verbs HPOC_RELAY=2                                       5a,tile"
+  "verbs.t2   verbs HPOC_SPLIT_POST=1,HPOC_RELAY=2                     5a,tile"
+  "verbs.t3   verbs HPOC_SPLIT_POST=1,HPOC_DIRECT=1                    5a,tile"
+  "verbs.t4   verbs HPOC_SPLIT_POST=1,HPOC_GDR=1                       5a,tile"
+  "verbs.t4s  verbs HPOC_SPLIT_POST=1,HPOC_GDR=2                       5a,tile,nowait"
+  "verbs.g4s  verbs HPOC_GDR=2                                         5a,tile"
+  "verbs.t4sr verbs HPOC_SPLIT_POST=1,HPOC_GDR=2,HPOC_TILE_RELOAD=1    5a,tile"
+  "raw.t      raw   -                                                  5a,fused,tile,nowait"
+  "raw.t2     raw   HPOC_RAW_POST=2                                    5a,tile"
+  "raw.pl     raw   HPOC_RAW_POST=2,HPOC_RAW_PRELAUNCH=1               5a,tile"
+  "gdaki.t    gin   NCCL_GIN_TYPE=3                                    5a,fused,tile,nowait"
+  "proxy.t    gin   NCCL_GIN_TYPE=2                                    5a,fused,tile"
 )
 for run in "${RUNS[@]}"; do
   read -r NAME TR OPT VARS <<< "$run"
