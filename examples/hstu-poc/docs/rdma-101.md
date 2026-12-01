@@ -42,8 +42,8 @@ sequenceDiagram
     W->>C: 5. poll the next CQE
 ```
 
-**0. Setup, once.** The store registers its host memory for remote reads (`ibv_reg_mr` pins the pages and gives the
-NIC their address translation) and sends the requester the address and `rkey`. The requester registers its landing
+**0. Setup, once.** The KV storage registers its host memory for remote reads (`ibv_reg_mr` pins the pages and gives
+the NIC their address translation) and sends the requester the address and `rkey`. The requester registers its landing
 buffer, which is GPU memory. The NIC reaches it through *GPUDirect RDMA* (the NIC reads and writes GPU memory directly
 over PCIe), via the `nvidia_peermem` kernel module, since Eos (driver 535, kernel 5.15) offers no dma-buf path
 ([CPU verbs](../csrc/verbs_kv.cpp#L527),
@@ -55,7 +55,7 @@ attributes cap the reads in flight per QP, `max_rd_atomic` on the requester and 
 [line 604](../csrc/verbs_kv.cpp#L604), raw GDAKI
 [line 481](../csrc/raw_gdaki.cu#L481) and
 [line 487](../csrc/raw_gdaki.cu#L487)), which is one reason to use several
-QPs. After setup the store's CPU does nothing per read.
+QPs. After setup the KV storage's CPU does nothing per read.
 
 **1. Post.** The poster writes one WQE per read into the next free SQ slot: a control segment (opcode RDMA READ, the
 WQE's index, the QP number, and whether the WQE is signaled), the remote address and `rkey`, and the local address,
@@ -257,9 +257,9 @@ completion per request.
   Our raw GDAKI is this scheme written by hand.
 
 **Fit for this workload**
-- **A GPU-free store cannot take part.** The remote side of a get must be a symmetric address of a PE, and every PE
+- **GPU-free KV storage cannot take part.** The remote side of a get must be a symmetric address of a PE, and every PE
   needs a GPU; no call takes a raw address and `rkey`.
-- With GPUs on the store node, the only documented way for its host memory to join is
+- With GPUs on the KV storage node, the only documented way for its host memory to join is
   `nvshmemx_buffer_register_symmetric`, a collective call with the same size on every PE, so every requester must
   back an equally large buffer. It is documented for GPU memory and Grace's extended GPU memory; ordinary x86 host
   memory goes through the same code but is undocumented. The 3.8.0 source also has a hidden
@@ -295,7 +295,7 @@ shared memory, CUDA copy and IPC, GDRCopy, TCP).
   rung by the posting GPU thread. That is GDAKI. NVLink peers use `cuda_ipc` instead, and 1.23 also has a proxy lane,
   D2P, without READ.
 - **Fit:** besides the missing get, UCX opens rc_gda only on a NIC that it pairs with a local GPU, and rc_gda must run
-  at both ends of a channel, so a GPU-free store cannot be the peer (read from the code, not tested).
+  at both ends of a channel, so GPU-free KV storage cannot be the peer (read from the code, not tested).
 
 ### 4.4 NIXL
 
@@ -304,7 +304,7 @@ at run time, through pluggable backends (UCX by default; also DOCA GPUNetIO, lib
 object stores). Memory is registered by type, DRAM or VRAM for network transfers (FILE, BLK or OBJ for the storage
 backends); transfers are READs or WRITEs.
 - **Host API:** a READ from a remote agent's DRAM into local VRAM over the UCX backend is supported today
-  (`ucp_get_nbx`, posted and completed by the CPU; not run in this POC). The store runs a NIXL agent with the UCX
+  (`ucp_get_nbx`, posted and completed by the CPU; not run in this POC). The KV storage runs a NIXL agent with the UCX
   backend and, from the code, needs no GPU. Through the GPUNetIO backend the same host-API READ is posted by a CUDA
   kernel that the backend launches, and every agent appears to need a GPU.
 - **Device API** (`nixl::gpu::put`, `atomicAdd`, `getPtr`, `flush`, and on the main branch `get`; release 1.5.2 has
@@ -318,10 +318,10 @@ backends); transfers are READs or WRITEs.
 
 ### 4.5 Recommendation
 
-| Option | GPU-initiated read today | GPU-free store | Completion |
+| Option | GPU-initiated read today | GPU-free KV storage | Completion |
 |---|---|---|---|
 | Raw GDAKI (this POC) | yes | yes | a ticket per QP, any step |
-| NCCL GIN, GDAKI backend | yes | no: the store must be a GPU rank | a flush ticket per context and step |
+| NCCL GIN, GDAKI backend | yes | no: the KV storage must be a GPU rank | a flush ticket per context and step |
 | NVSHMEM, IBGDA or gpunetio | yes | no: every PE needs a GPU | `quiet` over whole QPs, or a blocking get |
 | UCX device API | no: get is an open pull request | no: the peer must run rc_gda (from the code) | per request (channel flush on master only) |
 | NIXL device API | no: get is a placeholder | UCX-direct: no (the peer must run rc_gda); proxy mode: possibly, since CPU threads post through UCX's host API, but it has no get | per transfer |
@@ -333,16 +333,16 @@ backends); transfers are READs or WRITEs.
   serving at 97–99% of the NIC's payload ceiling ([sol.md](sol.md) §4, [results.md](results.md) §5). None of the
   libraries was measured here; what a library changes is per-request overhead (dispatch, default doorbell batching,
   extra fences, NVSHMEM's read-back), in either direction.
-- **Not possible for this topology today.** None of them reads from a GPU-free store on the GPU's initiative: NVSHMEM
-  needs a PE with a GPU at the remote end, and the UCX and NIXL device APIs have no get yet and need a GPU at the
-  remote end.
-- **Worth watching for production: NIXL**, the integration point for inference serving. Its host-API READ supports a
-  GPU-free store today (from the code; not run here); it is CPU-posted, so it belongs with CPU verbs, and per-tile
-  waits would need a CPU thread that turns its completions into progress words in GPU memory, as the CPU verbs worker
-  does (§3). Once the UCX and NIXL get pull requests land, a NIXL GPU-side get would be a maintained version of raw
-  GDAKI, for stores that have GPUs. A cheap check of the host path is `nixlbench --op_type READ --initiator_seg_type
-  VRAM --target_seg_type DRAM`, run on both nodes with `--runtime_type ASIO --asio_address <target-ip> --asio_port
-  <port>` (or against an etcd server).
+- **Not possible for this topology today.** None of them reads from GPU-free KV storage on the GPU's initiative:
+  NVSHMEM needs a PE with a GPU at the remote end, and the UCX and NIXL device APIs have no get yet and need a GPU at
+  the remote end.
+- **Worth watching for production: NIXL**, the integration point for inference serving. Its host-API READ supports
+  GPU-free KV storage today (from the code; not run here); it is CPU-posted, so it belongs with CPU verbs, and
+  per-tile waits would need a CPU thread that turns its completions into progress words in GPU memory, as the CPU
+  verbs worker does (§3). Once the UCX and NIXL get pull requests land, a NIXL GPU-side get would be a maintained
+  version of raw GDAKI, for KV storage that has GPUs. A cheap check of the host path is `nixlbench --op_type READ
+  --initiator_seg_type VRAM --target_seg_type DRAM`, run on both nodes with `--runtime_type ASIO --asio_address
+  <target-ip> --asio_port <port>` (or against an etcd server).
 
 ## Sources
 

@@ -1,9 +1,10 @@
 # Per-tile waits: a code walkthrough
 
-How a request's history K/V travels from the remote store into the attention with per-tile waits, for the two fastest
-mechanisms (CPU verbs and raw GDAKI) and, briefly, GIN. File and line links are to this POC (`examples/hstu-poc`).
-Results are in [results.md](results.md) (§4.2) and [sol.md](sol.md) (timelines and the effect of each option). How an
-RDMA read works in general (post, doorbell, completion) and the syncing a consumer needs: [rdma-101.md](rdma-101.md).
+How a request's history K/V travels from the remote KV storage into the attention with per-tile waits, for the two
+fastest mechanisms (CPU verbs and raw GDAKI) and, briefly, GIN. File and line links are to this POC
+(`examples/hstu-poc`). Results are in [results.md](results.md) (§4.2) and [sol.md](sol.md) (timelines and the effect
+of each option). How an RDMA read works in general (post, doorbell, completion) and the syncing a consumer needs:
+[rdma-101.md](rdma-101.md).
 
 ## 1. The idea in one paragraph
 
@@ -40,7 +41,7 @@ Rendered sequence diagrams of one request, at the level of kernels and calls wit
 - [`RemoteKV.setup`](../hstu_poc/kvsource.py#L252) builds, per request variant, the **segment table**: per layer, per
   user, one K and one V segment `[remote offset, local offset, bytes, user]` ([line 279](../hstu_poc/kvsource.py#L279)).
   User u's history of layer l is two contiguous byte ranges, locally rows `[k_off[u], k_off[u] + L_u)` of the layer's
-  K and V buffers, remotely the user's slot in the store.
+  K and V buffers, remotely the user's slot in the KV storage.
 - [`RemoteKV._tile_setup`](../hstu_poc/kvsource.py#L304) picks the chunk size: `tile_rows` = max(128, enough rows that
   the request posts at most `max_tile_wrs = 2048` reads), rounded up to 64; `tile_bytes = tile_rows × H × d × 2`;
   `tile_steps = ceil(max L / tile_rows)`.
@@ -293,4 +294,4 @@ Schematic, not to scale.*
   output bit for bit, with the system- and with the GPU-scope acquire (log in the study folder's
   `logs/p4g_check_v20.log`). A word that showed ahead of its data, or a tag ahead of its steps, would let the
   attention compute on zeroed rows.
-- Every grid point compares the last request's fetched rows with the store's seeded data pattern (0 mismatches).
+- Every grid point compares the last request's fetched rows with the KV storage's seeded data pattern (0 mismatches).

@@ -125,7 +125,7 @@ def main(out):
     # ---------------- remote store and RDMA
     RX = 775
     box(ax, RX, 120, 293, 104, fc=KVF, ec=ORANGE, lw=1.3)
-    text(ax, RX + 12, 140, "Remote KV store", 9.8, weight="bold")
+    text(ax, RX + 12, 140, "Remote KV storage", 9.8, weight="bold")
     for i, s_ in enumerate(("host memory of another node (no GPU)", "per user: [layer][K|V][L][H][d]",
                             "written by earlier requests", "(always a hit in this study)")):
         text(ax, RX + 12, 160 + 15 * i, s_, S, SUB)

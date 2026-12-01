@@ -6,8 +6,8 @@ How an RDMA read works and which step each mechanism does: [rdma-101.md](rdma-10
 
 ## Summary
 
-The study asked whether an HSTU ranking request should fetch its user's cached history K/V from a remote host-memory
-store over RDMA (one 400 Gb/s NIC per H100) or recompute them, and how fast the RDMA path can be made, for one
+The study asked whether an HSTU ranking request should fetch its user's cached history K/V from remote host-memory
+KV storage over RDMA (one 400 Gb/s NIC per H100) or recompute them, and how fast the RDMA path can be made, for one
 request at a time (plain-run latency) and for a server under load (throughput). S, M and L are the model
 configurations of §2.2 (3 layers of width 512, 8 of width 1024 and 8 of width 2048; M is the main one), and B is the
 number of users in one request (§2.5).
@@ -75,7 +75,7 @@ Without a cache, every request recomputes the history through all layers: the de
 with L². With a KV cache, the history's K and V for every layer are kept from an earlier request, and a request
 computes only its candidates, which attend to the cached history.
 
-**The question.** If the cache lives in a remote store (host memory of another node), is fetching a user's K/V over
+**The question.** If the cache lives in remote KV storage (host memory of another node), is fetching a user's K/V over
 RDMA faster than recomputing them, and what is the best RDMA implementation? Two targets: the latency of one request
 (plain run) and the throughput of a server under a latency target. Two baselines: recompute (no cache), and the
 basic RDMA implementation (CPU verbs, a wait kernel before each layer).
@@ -102,7 +102,7 @@ in per-request overhead, CPU cost and behaviour on a busy GPU.
    small requests (§4).
 2. Serving capacity from a 100 ms p99 target up to the highest sustained load, each strategy on its own with
    consecutive requests overlapped (§5.1–5.4), and on a GPU shared with another job (§5.5).
-3. CPU cost and node scale of the mechanisms (§6) and writing new K/V back to the store (§7).
+3. CPU cost and node scale of the mechanisms (§6) and writing new K/V back to the KV storage (§7).
 
 ## 2. Setup
 
@@ -110,8 +110,9 @@ in per-request overhead, CPU cost and behaviour on a busy GPU.
 
 Eos: two DGX H100 nodes, each with 8 × H100 80 GB and 8 × ConnectX-7 NDR 400 Gb/s NICs (GPU k uses NIC k); driver
 535.129.03 with CUDA 13.3 forward compatibility, NGC PyTorch 26.07, NCCL 2.32.7 built from source, FBGEMM's HSTU
-attention (Hopper kernel, BF16). Node A runs inference; node B holds the KV store in host memory (its GPUs are idle).
-Unless stated otherwise, one GPU, its NIC and one store process are used. One NIC delivers 49.4 GB/s of RDMA reads.
+attention (Hopper kernel, BF16). Node A runs inference; node B holds the KV storage in host memory (its GPUs are
+idle). Unless stated otherwise, one GPU, its NIC and one KV storage process are used. One NIC delivers 49.4 GB/s of
+RDMA reads.
 
 ### 2.2 Model configurations
 
@@ -136,11 +137,11 @@ and projects back with a residual; the head scores the candidates.*
 ### 2.3 Strategies and RDMA mechanisms
 
 - **Recompute** (the baseline): no cache; the request processes the history and the candidates.
-- **Remote fetch**: the history's K/V are read from the store over RDMA (remote direct memory access: the NIC reads
-  the other node's registered memory without that node's CPU) into GPU memory, then only the candidates are computed.
-  Each read is a work queue entry (WQE) in the send queue of a queue pair (one end of a connection); a write to the
-  NIC's doorbell announces new WQEs, and the NIC reports finished reads in a completion queue, where a waiter watches
-  for the entry it needs, its ticket ([rdma-101.md](rdma-101.md) §1). GDAKI (GPUDirect Async Kernel-Initiated
+- **Remote fetch**: the history's K/V are read from the KV storage over RDMA (remote direct memory access: the NIC
+  reads the other node's registered memory without that node's CPU) into GPU memory, then only the candidates are
+  computed. Each read is a work queue entry (WQE) in the send queue of a queue pair (one end of a connection); a write
+  to the NIC's doorbell announces new WQEs, and the NIC reports finished reads in a completion queue, where a waiter
+  watches for the entry it needs, its ticket ([rdma-101.md](rdma-101.md) §1). GDAKI (GPUDirect Async Kernel-Initiated
   networking) lets GPU threads write the WQEs and ring the doorbell, here through NVIDIA's DOCA GPUNetIO library; GIN
   (GPU-Initiated Networking) is NCCL's device API for the same, with a GDAKI and a CPU-proxy backend. Four
   mechanisms:
@@ -246,8 +247,8 @@ of the request before it). Without any posting delay, each request posted and co
 the KV rows zeroed before each, 2,000 requests per cell at four cells (S with one user at 1k, L with one user at 0.5k,
 M with two users at 4k, L with eight users at 4k) gave outputs bit-identical to the wait kernel's, with the system-
 and with the GPU-scope acquire; a word seen ahead of its data, or a tag ahead of its steps, would have let the
-attention compute on zeroed rows. Every grid point and every 8th served batch compares fetched rows with the store's
-data pattern: 0 mismatches.
+attention compute on zeroed rows. Every grid point and every 8th served batch compares fetched rows with the KV
+storage's data pattern: 0 mismatches.
 
 Not part of the final implementations:
 - **Other ways to bring CPU verbs' per-tile progress to the attention** (options measured against the word in GPU
@@ -261,7 +262,7 @@ Not part of the final implementations:
   only with system scope.
 - **Stream memory-operation waits** (`cuStreamWaitValue32` instead of a wait kernel): still launches the attention only
   after the wait; the fused wait already removes the per-layer kernels and has the attention resident.
-- **RDMA writes pushed by the store's CPU**: the same bytes over the same link; reads already reach line rate.
+- **RDMA writes pushed by the KV storage's CPU**: the same bytes over the same link; reads already reach line rate.
 - **Queue-pair and chunk tuning**: from ~1 ms per request every mechanism already runs at line rate with a wait per
   layer, and CPU verbs and raw GDAKI with per-tile waits as well; below that, the cost is posting and waiting, which
   the optimizations above address.
@@ -585,7 +586,7 @@ slightly low and left. Points slightly above the curve are sampling noise.*
   capacity the fetch server computes about one request at a time (batches of 1.0–1.14) and keeps the GPU busy 86% of
   the time at M 1k, 62% at 2k, 40% at 4k and 21% at 16k (L: 61%, 34% and 21% at 1k, 2k and 4k); §5.5 uses that idle
   time.
-- **Correctness**: every 8th fetched batch's newest request was compared with the store's data pattern (0
+- **Correctness**: every 8th fetched batch's newest request was compared with the KV storage's data pattern (0
   mismatches), and the ring's re-pointed graphs are bit-identical to a plain forward.
 
 ![Latency curves](figs/latency-curves.png)
@@ -672,13 +673,13 @@ progress thread spins a core). Basic CPU verbs keeps its worker busy while trans
 GPU at serving capacity, in proportion to NIC utilization; with the spinning worker, one core always. GIN-Proxy's
 proxy thread keeps a core busy at any load.
 
-**Node scale (8 GPUs at once).** With all eight GPU–NIC pairs fetching from one store node, CPU verbs and raw GDAKI
-reach 394 GB/s per node (line rate on every pair). Served by the batch-at-a-time server (whole batches fetched into
-two alternating regions, Appendix A), they reached 2,587 / 357 users/s per node at 4k / 16k (M), 7.2× / 7.9× that server's one-GPU capacity. On Eos, GIN-GDAKI
-and GIN-Proxy reach only ~230 GB/s per node (962 / 123 users/s). The cause is page placement, not GIN: the driver
-puts every `cuMemCreate(HOST_NUMA)` allocation, which NCCL requires for host-memory windows, on NUMA node 0, so the
-four NICs of socket 1 read across the inter-socket link. Raw GDAKI with its store forced onto node 0 reproduces the
-same ~229 GB/s, and GIN windows in GPU memory reach line rate.
+**Node scale (8 GPUs at once).** With all eight GPU–NIC pairs fetching from one KV storage node, CPU verbs and raw
+GDAKI reach 394 GB/s per node (line rate on every pair). Served by the batch-at-a-time server (whole batches fetched
+into two alternating regions, Appendix A), they reached 2,587 / 357 users/s per node at 4k / 16k (M), 7.2× / 7.9× that
+server's one-GPU capacity. On Eos, GIN-GDAKI and GIN-Proxy reach only ~230 GB/s per node (962 / 123 users/s). The
+cause is page placement, not GIN: the driver puts every `cuMemCreate(HOST_NUMA)` allocation, which NCCL requires for
+host-memory windows, on NUMA node 0, so the four NICs of socket 1 read across the inter-socket link. Raw GDAKI with
+its KV storage forced onto node 0 reproduces the same ~229 GB/s, and GIN windows in GPU memory reach line rate.
 
 **Choice of mechanism**
 
@@ -693,10 +694,10 @@ same ~229 GB/s, and GIN windows in GPU memory reach line rate.
 ## 7. Writing new K/V back
 
 A request whose user has a cached prefix of P tokens computes N new history tokens plus the candidates and writes the
-new tokens' K/V to the store. Each layer's new rows are written as soon as the layer has produced them (GIN-GDAKI and
-GIN-Proxy: GPU-initiated puts on a side stream; CPU verbs: the CPU worker, when the GPU flags the layer). **Durable
-time** runs from the request's start until a write-then-read fence on every queue pair has returned. Grid: M,
-B = 1/2/4/8 × P = 0–16k × N = 256–8k; every written range was read back and compared (0 mismatched bytes).
+new tokens' K/V to the KV storage. Each layer's new rows are written as soon as the layer has produced them (GIN-GDAKI
+and GIN-Proxy: GPU-initiated puts on a side stream; CPU verbs: the CPU worker, when the GPU flags the layer).
+**Durable time** runs from the request's start until a write-then-read fence on every queue pair has returned. Grid:
+M, B = 1/2/4/8 × P = 0–16k × N = 256–8k; every written range was read back and compared (0 mismatched bytes).
 
 ![Writes](figs/writes.png)
 
@@ -796,7 +797,7 @@ batch size B, new tokens per user N and cached prefix P.*
   length and load, to turn the additive capacity of §5.5 into a serving result; M and L with more layers.
 - **Fewer bytes per user:** FP8 or otherwise compressed K/V (half the bytes acts like a 2× faster NIC on transfer).
 - **More bandwidth per GPU:** two NICs per GPU (e.g. borrowing a neighbour's idle NIC) or 800 Gb/s NICs.
-- **Paged KV and realistic traffic** (mixed history lengths, cache misses; study-plan phase P8) and a remote GPU-memory store (phase P9).
+- **Paged KV and realistic traffic** (mixed history lengths, cache misses; study-plan phase P8) and remote GPU-memory KV storage (phase P9).
 
 ## Appendix A. Implementation
 
@@ -860,9 +861,9 @@ The POC is `examples/hstu-poc` in recsys-examples (branch `hstu-kv-rdma-poc`); i
   spinning worker, inline and split posting, and per-tile progress words in a GPU page mapped with GDRCopy,
   Appendix B); raw GDAKI (DOCA GPUNetIO from NCCL's bundled copy, GPU-side queue pairs,
   tickets per layer and queue pair; optional zero-copy descriptor); GIN-GDAKI and GIN-Proxy (NCCL 2.32.7 device API,
-  4 read contexts, `NCCL_RMA_DISABLE=1`; optional zero-copy descriptor). The store is plain host memory bound to the
-  NIC's NUMA node (CPU verbs, raw GDAKI) or an NCCL host-memory window (GIN). The per-request options and wait variants
-  live in `hstu_poc/kvsource.py`.
+  4 read contexts, `NCCL_RMA_DISABLE=1`; optional zero-copy descriptor). The KV storage is plain host memory bound to
+  the NIC's NUMA node (CPU verbs, raw GDAKI) or an NCCL host-memory window (GIN). The per-request options and wait
+  variants live in `hstu_poc/kvsource.py`.
 - **Serving** (`hstu_poc/serving2.py`, driver `bench/p5s.py`):
   - *Remote fetch*: a ring of per-request KV slots in GPU memory. A request's transfer (all layers, each K and V block
     split over the four queue pairs) is posted as soon as the request gets a slot, so the NIC serves requests in
@@ -879,10 +880,10 @@ The POC is `examples/hstu-poc` in recsys-examples (branch `hstu-kv-rdma-poc`); i
   - *Recompute*: dynamic batching to the largest power-of-two batch whose compute fits the cap, or strictly one
     request at a time; the better policy is reported per history length and target.
   - *Both*: up to two batches queued on the GPU, the next one formed just before the GPU frees up; every graph is
-    replayed once before serving; every 8th fetched batch's newest request is compared with the store's data pattern
-    on a side stream.
+    replayed once before serving; every 8th fetched batch's newest request is compared with the KV storage's data
+    pattern on a side stream.
 - **Plain-run grid** (`bench/grid.py`, `bench/p2.py`): one CUDA graph per grid point, requests replayed one at a
-  time, host-clock and GPU-event timing, fetched rows compared with the store's pattern after each point.
+  time, host-clock and GPU-event timing, fetched rows compared with the KV storage's pattern after each point.
 
 ## Appendix B. Platform notes (Eos)
 
