@@ -144,7 +144,8 @@ def main():
         if a.transport == "verbs":   # which per-tile progress path the 'tile' variant used
             V = VerbsKVSource
             mech = (f"; per-tile progress: GPU word stored through GDRCopy at {tr.progress_gdr_ptr():#x}, wait mode "
-                    f"{6 if V.gdr == 2 else 5}" if V.gdr else "; per-tile progress: host word read by the attention "
+                    f"{'4 (system-scope acquire)' if V.gdr == 2 else '5 (gpu-scope acquire)'}" if V.gdr else
+                    "; per-tile progress: host word read by the attention "
                     "(mode 4)" if V.direct else f"; per-tile progress: host word + relay v{V.relay_v} (mode 3)")
         print(f"P4 slow-producer check, {a.transport}, {a.config} B={a.B} L={a.L} C={a.C}, posting delayed "
               f"{a.slow_ms} ms, KV rows zeroed before each request, {a.trials} requests per variant{mech}:")

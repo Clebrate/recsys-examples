@@ -177,7 +177,7 @@ class P4:
                                 mode=5 | reload | (self.tile_rows << 8), trace=tr)
             if getattr(self, "gdr", 0):             # CPU verbs v4: the worker's progress word in GPU memory (GDRCopy)
                 return hstu_fwd(*args, kv_ready=self.v.progress_gdr_ptr() + 8 * l, kv_seq=self.seq_dev.data_ptr(),
-                                mode=(6 if self.gdr == 2 else 5) | reload | (self.tile_rows << 8), trace=tr)
+                                mode=(4 if self.gdr == 2 else 5) | reload | (self.tile_rows << 8), trace=tr)
             if getattr(self, "direct", 0):          # CPU verbs v3: the worker's host-mapped progress word
                 return hstu_fwd(*args, kv_ready=self.v.progress_ptr() + 8 * l, kv_seq=self.seq_dev.data_ptr(),
                                 mode=4 | reload | (self.tile_rows << 8), trace=tr)
@@ -470,10 +470,12 @@ class VerbsKVSource(RemoteKV):
     # HPOC_DIRECT=1 (per-tile v3): the attention reads the worker's progress word (host-mapped, seq-tagged) directly:
     # no relay kernel, no side branch, no per-request reset of the device progress words (attention wait mode 4)
     direct = int(os.environ.get("HPOC_DIRECT", 0))
-    # HPOC_GDR=1 (per-tile v4): the worker stores the same seq-tagged progress words into GPU memory through a GDRCopy
-    # mapping (VerbsKV.enable_gdr_progress) and the attention polls them there (wait mode 5, gpu-scope acquire, as raw
-    # GDAKI v3): no relay kernel, no side branch, no per-request reset. HPOC_GDR=2: the same with a system-scope
-    # acquire (wait mode 6), the scope the PTX memory model gives a CPU writer
+    # HPOC_GDR=1 (per-tile v4): the worker also stores the same seq-tagged progress words into GPU memory through a
+    # GDRCopy mapping (VerbsKV.enable_gdr_progress) and the attention polls them there (wait mode 5, gpu-scope acquire,
+    # as raw GDAKI v3): no relay kernel, no side branch, no per-request reset. HPOC_GDR=2: the same word read with a
+    # system-scope acquire, the scope the PTX memory model gives a CPU writer: wait mode 4, whose code (the direct
+    # wait's ld.acquire.sys of a 64-bit seq-tagged word) does not depend on where the word lives. Neither needs an
+    # attention kernel change
     gdr = int(os.environ.get("HPOC_GDR", 0))
     # split posting only for graph replays: an eager forward can block the host inside (a host sync before a later
     # layer's launch) before post_replay() posts that layer, so eager runs (warm-up) post everything up front. The

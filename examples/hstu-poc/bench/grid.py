@@ -193,6 +193,12 @@ def run_cell(model, cfg, mode, hist, cand, args, extra_sources):
     else:
         b = Batch(hist, cand, device=dev)
         src = make_source(mode, cfg, extra_sources)
+        if getattr(src, "p4", None) == "tile" and not args.isolated and any(
+                getattr(src, k, 0) for k in ("direct", "gdr", "pre_launch")):
+            # one sequence-tagged progress word per layer and engine: request i+1's transfer would overwrite the word
+            # request i's attention still waits on (tag mismatch: it would wait forever)
+            raise SystemExit(f"{mode}: per-tile waits on a sequence-tagged progress word (CPU verbs HPOC_DIRECT / "
+                             "HPOC_GDR, raw GDAKI pre-launch) need --isolated")
         src.setup(b)
         items = torch.randint(0, cfg.n_items, (b.total_q,), device=dev)
         flops = cfg.layers * (linear_flops(b.total_q, cfg) + attn_flops(b, cfg, recompute=False))

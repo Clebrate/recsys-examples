@@ -1,7 +1,7 @@
 #!/bin/bash
 # Per-request timelines for the speed-of-light gap analysis: each mode is measured as in P2t (host clock, isolated
-# requests), then TL_N more requests run with a traced copy of the graph (bench/grid.py --timeline; build ext_v18 /
-# attn_v6; earlier campaigns: see docs/sol.md, appendix). Modes as in tools/p2t_grid.sh (transport.level.variant), plus "recompute" (recompute + local hit, GPU 0).
+# requests), then TL_N more requests run with a traced copy of the graph (bench/grid.py --timeline; builds below;
+# earlier campaigns: see docs/sol.md, appendix). Modes as in tools/p2t_grid.sh (transport.level.variant), plus "recompute" (recompute + local hit, GPU 0).
 #   tools/tl_grid.sh JOB "verbs.t.tile raw.t.tile verbs.b.5a ... recompute"
 # TL_CELLS overrides the cells (grid.py arguments), TL_OUT the results directory, TL_N the traced requests per cell.
 set -u
@@ -12,10 +12,12 @@ R=${TL_OUT:-$D/hstu-kv-rdma/results/tl}
 S=$POC/scripts/srun2.sh
 mkdir -p $R
 cd "$POC"
-# ext_v18 / attn_v6: the report's campaigns (sources up to 1196d77). ext_v19 / attn_v7: the same plus GDRCopy progress
-# words (levels t4, t4s) and attention mode 6; a build directory rebuilds in place when the sources change
-export HPOC_BUILD_DIR=${HPOC_BUILD_DIR:-$POC/build/ext_v19}
-AB=${HPOC_ATTN_BUILD_DIR:-$POC/build/attn_v7}
+# ext_v20 / attn_v6 (default): the report's attention build (attention sources unchanged since 1196d77) and the
+# extension with GDRCopy progress words (levels t4, t4s). The report's campaigns ran ext_v18 / attn_v6 (sources up to
+# 1196d77); results/p2g and tl8 ran ext_v19 / attn_v7 (9ecd29f). A build directory rebuilds in place when its sources
+# change: a new source state gets a new directory
+export HPOC_BUILD_DIR=${HPOC_BUILD_DIR:-$POC/build/ext_v20}
+AB=${HPOC_ATTN_BUILD_DIR:-$POC/build/attn_v6}
 CELLS=${TL_CELLS:-"--configs S,M,L --L 512,1024,4096,16384 --B 1,8"}
 COMMON="--C 256 --isolated --clock host --budget-s 1.0 --min-iters 30 --max-iters 300 --timeline ${TL_N:-20}"
 POOL="--pool-gb 40 --local-gb 40"
@@ -36,7 +38,7 @@ for m in $MODES; do
     t2r) O="--tuned"; X=(-e HPOC_SPLIT_POST=1 -e HPOC_RELAY=2 -e HPOC_RAW_POST=2 -e HPOC_TILE_RELOAD=1) ;;   # attn_v4: no cache
     t3) O="--tuned"; X=(-e HPOC_SPLIT_POST=1 -e HPOC_DIRECT=1 -e HPOC_RAW_POST=2) ;;   # CPU verbs direct (attn_v5)
     t4) O="--tuned"; X=(-e HPOC_SPLIT_POST=1 -e HPOC_GDR=1 -e HPOC_RAW_POST=2) ;;   # CPU verbs: GDRCopy progress, no relay (mode 5)
-    t4s) O="--tuned"; X=(-e HPOC_SPLIT_POST=1 -e HPOC_GDR=2 -e HPOC_RAW_POST=2) ;;  # the same, system-scope acquire (mode 6)
+    t4s) O="--tuned"; X=(-e HPOC_SPLIT_POST=1 -e HPOC_GDR=2 -e HPOC_RAW_POST=2) ;;  # the same, system-scope acquire (mode 4)
     pl) O="--tuned"; X=(-e HPOC_RAW_POST=2 -e HPOC_RAW_PRELAUNCH=1) ;;   # raw GDAKI v3: post kernel before the graph
     *) O="" ;; esac
   run $S -j $J -n 1 -e NCCL_RMA_DISABLE=1 -e OMP_NUM_THREADS=16 -e HPOC_ATTN_BUILD_DIR=$AB "${E[@]}" "${X[@]}" -- python bench/p2.py $TR \

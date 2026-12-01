@@ -1,7 +1,9 @@
 #!/bin/bash
 # Slow-producer correctness check (bench/p4_check.py) of the implementations of the final plain-run campaign
-# (results/p2f) and of the per-tile options of the timeline session (results/tl7), with their builds (ext_v18 /
-# attn_v6). Posting is delayed by 2 ms and the KV rows are zeroed before each request: every variant must give the
+# (results/p2f) and of the per-tile options of the timeline session (results/tl7). Those ran ext_v18 / attn_v6
+# (sources up to 1196d77, as logs/p4f_check.log); the default is now the current build, ext_v20 / attn_v6 (a build
+# directory rebuilds in place when its sources change, so ext_v18 is not reused with later sources).
+# Posting is delayed by 2 ms and the KV rows are zeroed before each request: every variant must give the
 # output of the wait kernel without delay bit for bit; 'nowait' (no wait at all) must differ.
 #   tools/p4f_check.sh JOB > logs/p4f_check.log        (P4F_CELLS overrides the cells: config:B:L ...)
 set -u
@@ -10,7 +12,7 @@ D=/lustre/fsw/coreai_devtech_all/junyiq
 POC=$D/hstu-kv-rdma/repos/recsys-examples/examples/hstu-poc
 S=$POC/scripts/srun2.sh
 cd "$POC"
-export HPOC_BUILD_DIR=${HPOC_BUILD_DIR:-$POC/build/ext_v18}
+export HPOC_BUILD_DIR=${HPOC_BUILD_DIR:-$POC/build/ext_v20}
 AB=${HPOC_ATTN_BUILD_DIR:-$POC/build/attn_v6}
 F='NCCL INFO|UserWarning|warn|UMEM|umem|DMABUF'
 CELLS=${P4F_CELLS:-"M:2:4096 S:1:1024 L:1:512"}

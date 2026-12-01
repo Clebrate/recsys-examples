@@ -27,10 +27,10 @@ class VerbsKV {
   int64_t bytes() const;
   uint64_t flags_device_ptr() const;           // GPU-visible pointer to uint32 flags[max_layers]
   uint64_t progress_device_ptr() const;        // GPU-visible uint64 progress[max_layers] of tiled reads
-  // per-tile v4: from now on the worker stores the progress words into GPU memory (a 64 KiB page pinned and mapped
-  // for the CPU with GDRCopy; store + sfence) instead of host memory, so the attention polls GPU memory directly
-  // (no relay kernel). Idempotent; GPU-buffer engines only; needs /dev/gdrdrv. progress_gdr_device_ptr(): their
-  // device address (0 until enabled)
+  // per-tile v4: from now on the worker also stores the progress words into GPU memory (a 64 KiB page pinned and
+  // mapped for the CPU with GDRCopy; store + sfence), next to the host words, so the attention polls GPU memory
+  // directly (no relay kernel). Idempotent; GPU-buffer engines only; needs /dev/gdrdrv; not between a split post and
+  // post_rest(), not after destroy(). progress_gdr_device_ptr(): their device address (0 until enabled)
   void enable_gdr_progress();
   uint64_t progress_gdr_device_ptr() const;
   // per-tile waits: like post_reads, every segment split into tile_bytes chunks posted from its end backwards;

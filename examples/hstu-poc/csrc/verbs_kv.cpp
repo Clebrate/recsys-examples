@@ -71,7 +71,7 @@ struct VerbsImpl {
   uint32_t* flags_dev = nullptr;
   uint64_t* prog_host = nullptr;     // tiled reads: per layer (seq << 32) | steps landed (contiguous from step 0)
   uint64_t* prog_dev = nullptr;
-  // enable_gdr_progress(): the same progress words in GPU memory instead, stored by the worker through a GDRCopy
+  // enable_gdr_progress(): the same progress words also in GPU memory, stored by the worker through a GDRCopy
   // (BAR1, write-combined) mapping of a 64 KiB GPU page; the attention reads them there (no relay kernel)
   gdr_t gdr = nullptr;
   gdr_mh_t gdr_mh{};
@@ -615,7 +615,10 @@ uint64_t VerbsKV::progress_gdr_device_ptr() const { return (uint64_t)p_->prog_gd
 
 void VerbsKV::enable_gdr_progress() {
   if (p_->prog_gdr) return;
+  if (!p_->ctx) throw std::runtime_error("verbs: enable_gdr_progress() after destroy()");
   if (!p_->gpu) throw std::runtime_error("verbs: GDRCopy progress words need the GPU-buffer (inference) engine");
+  // a split request finishes only after post_rest() from this (the posting) thread: wait_idle() would never return
+  if (p_->pend.active) throw std::runtime_error("verbs: enable_gdr_progress() between a split post and post_rest()");
   wait_idle();   // no request in flight while the worker's progress target changes
   int prev_dev = -1;
   CUDACHK(cudaGetDevice(&prev_dev));
@@ -643,8 +646,12 @@ void VerbsKV::enable_gdr_progress() {
   unsigned one = 1;   // CUDA memory operations on the page synchronize with BAR1 accesses (GPUDirect RDMA guide)
   if (cuPointerSetAttribute(&one, CU_POINTER_ATTRIBUTE_SYNC_MEMOPS, d) != CUDA_SUCCESS)
     fail("cuPointerSetAttribute(SYNC_MEMOPS) failed");
-  if (cudaMemset((void*)d, 0, page) != cudaSuccess || cudaDeviceSynchronize() != cudaSuccess)
-    fail("zeroing the progress page failed");
+  // zeroed on a private stream: a device-wide sync would also wait for kernels still spinning on other streams
+  cudaStream_t zs = nullptr;
+  const bool zeroed = cudaStreamCreateWithFlags(&zs, cudaStreamNonBlocking) == cudaSuccess &&
+                      cudaMemsetAsync((void*)d, 0, page, zs) == cudaSuccess && cudaStreamSynchronize(zs) == cudaSuccess;
+  if (zs) cudaStreamDestroy(zs);
+  if (!zeroed) fail("zeroing the progress page failed");
   if (gdr_pin_buffer(g, d, page, 0, 0, &mh) != 0) fail("gdr_pin_buffer failed");
   pinned = true;
   if (gdr_map(g, mh, &map, page) != 0) {
@@ -799,6 +806,7 @@ void VerbsKV::destroy() {
   }
   if (p_->gdr_raw) cudaFree(p_->gdr_raw);
   p_->gdr_raw = nullptr;
+  p_->prog_gdr_dev = nullptr;   // progress_gdr_device_ptr() is 0 again, not a freed address
   for (auto* q : p_->qps) ibv_destroy_qp(q);
   p_->qps.clear();
   if (p_->mr) ibv_dereg_mr(p_->mr);

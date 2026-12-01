@@ -13,13 +13,14 @@ D=/lustre/fsw/coreai_devtech_all/junyiq
 POC=$D/hstu-kv-rdma/repos/recsys-examples/examples/hstu-poc
 S=$POC/scripts/srun2.sh
 cd "$POC"
-export HPOC_BUILD_DIR=${HPOC_BUILD_DIR:-$POC/build/ext_v19}
-AB=${HPOC_ATTN_BUILD_DIR:-$POC/build/attn_v7}
+# builds as tools/p2t_grid.sh (logs/p4g_check.log ran ext_v19 / attn_v7, where t4s used mode 6: mode 4's code)
+export HPOC_BUILD_DIR=${HPOC_BUILD_DIR:-$POC/build/ext_v20}
+AB=${HPOC_ATTN_BUILD_DIR:-$POC/build/attn_v6}
 F='NCCL INFO|UserWarning|warn|UMEM|umem|DMABUF'
 CELLS=${P4G_CELLS:-"M:2:4096 S:1:1024 L:1:512"}
 STRESS=${P4G_STRESS_CELLS:-"S:1:1024 L:1:512 M:2:4096 L:8:4096"}
 TRIALS=${P4G_TRIALS:-2000}   # 2000 x 2 variants of L:8:4096 take ~3 min; keep each cell under ~15 min (p4_check.py)
-RUNS=(   # t4: attention wait mode 5 (gpu-scope acquire); t4s: mode 6 (system-scope acquire)
+RUNS=(   # t4: attention wait mode 5 (gpu-scope acquire); t4s: mode 4 (system-scope acquire)
   "verbs.t2  HPOC_SPLIT_POST=1,HPOC_RELAY=2"
   "verbs.t4  HPOC_SPLIT_POST=1,HPOC_GDR=1"
   "verbs.t4s HPOC_SPLIT_POST=1,HPOC_GDR=2"

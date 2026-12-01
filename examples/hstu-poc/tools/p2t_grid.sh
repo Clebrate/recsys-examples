@@ -18,10 +18,12 @@ R=${P2T_OUT:-$D/hstu-kv-rdma/results/p2t}   # P2T_OUT: e.g. results/p2t_ctl for 
 S=$POC/scripts/srun2.sh
 mkdir -p $R
 cd "$POC"
-# ext_v19 / attn_v7 (default): ext_v18 / attn_v6 plus GDRCopy progress words (levels t4, t4s) and attention mode 6. The
-# report's campaigns ran ext_v18 / attn_v6 (sources up to 1196d77); a build directory rebuilds in place when sources change
-export HPOC_BUILD_DIR=${HPOC_BUILD_DIR:-$POC/build/ext_v19}
-AB=${HPOC_ATTN_BUILD_DIR:-$POC/build/attn_v7}
+# ext_v20 / attn_v6 (default): the report's attention build (attention sources unchanged since 1196d77) and the
+# extension with GDRCopy progress words (levels t4, t4s). The report's campaigns ran ext_v18 / attn_v6 (sources up to
+# 1196d77); results/p2g and tl8 ran ext_v19 / attn_v7 (9ecd29f). A build directory rebuilds in place when its sources
+# change: a new source state gets a new directory
+export HPOC_BUILD_DIR=${HPOC_BUILD_DIR:-$POC/build/ext_v20}
+AB=${HPOC_ATTN_BUILD_DIR:-$POC/build/attn_v6}
 case $GRIDN in
   small) CELLS=("--configs S,M,L --L 512,1024,1536,2048,3072,4096 --B 1,2,4,8 --budget-s 1.0 --min-iters 50 --max-iters 1000") ;;
   full)  CELLS=("--configs S,M,L --L 6144,8192,12288,16384,24576,32768 --B 1,2,4,8,16,32 --budget-s 1.0 --min-iters 10 --max-iters 300"
@@ -45,7 +47,7 @@ for m in $MODES; do
     case $LV in t) O="--tuned" ;; zc) O="--zc" ;; spin) O="--spin" ;; ac) O="--adapt-ctx" ;;
       t2) O="--tuned"; X=(-e HPOC_SPLIT_POST=1 -e HPOC_RELAY=2 -e HPOC_RAW_POST=2) ;;
       t4) O="--tuned"; X=(-e HPOC_SPLIT_POST=1 -e HPOC_GDR=1 -e HPOC_RAW_POST=2) ;;   # CPU verbs: GDRCopy progress, no relay (mode 5)
-      t4s) O="--tuned"; X=(-e HPOC_SPLIT_POST=1 -e HPOC_GDR=2 -e HPOC_RAW_POST=2) ;;  # the same, system-scope acquire (mode 6)
+      t4s) O="--tuned"; X=(-e HPOC_SPLIT_POST=1 -e HPOC_GDR=2 -e HPOC_RAW_POST=2) ;;  # the same, system-scope acquire (mode 4)
       pl) O="--tuned"; X=(-e HPOC_RAW_POST=2 -e HPOC_RAW_PRELAUNCH=1) ;; *) O="" ;; esac   # pl: raw GDAKI v3
     MD=$m; case " ${P2T_PAIR_LOCAL:-} " in *" $m "*) MD=local,$m ;; esac
     run $S -j $J -n 1 -e NCCL_RMA_DISABLE=1 -e OMP_NUM_THREADS=16 -e HPOC_ATTN_BUILD_DIR=$AB "${E[@]}" "${X[@]}" -- python bench/p2.py $TR --label $m \
