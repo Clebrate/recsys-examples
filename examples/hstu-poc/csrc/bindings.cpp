@@ -203,6 +203,11 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
       .def("gdr_writes_ordering", &VerbsKV::gdr_writes_ordering)
       .def("set_spin", &VerbsKV::set_spin)
       .def("progress_ptr", &VerbsKV::progress_device_ptr)
+      .def("enable_gdr_progress", [](VerbsKV& v) {
+        py::gil_scoped_release nogil;
+        v.enable_gdr_progress();
+      })
+      .def("progress_gdr_ptr", &VerbsKV::progress_gdr_device_ptr)
       .def("post_reads_tiled",
            [](VerbsKV& v, torch::Tensor segs, torch::Tensor layer_ptr, uint32_t seq, int64_t tile_bytes,
               int first_layers) {

@@ -38,10 +38,14 @@ def main():
     ap.add_argument("--slow-ms", type=float, default=2.0)
     ap.add_argument("--pool-gb", type=float, default=16)
     ap.add_argument("--seed", type=int, default=99)
-    ap.add_argument("--variants", default="5a,copy,pdl,fused,pdl_early,tile,nowait")
+    ap.add_argument("--variants", default="5a,copy,pdl,fused,pdl_early,tile,nowait", help="5a first: the reference")
+    ap.add_argument("--trials", type=int, default=3, help="requests per variant (data check without a slow producer: "
+                    "--slow-ms 0 --trials 2000 --variants 5a,tile). Keep a run under ~15 min: the store rank waits "
+                    "for the end in one gloo barrier")
     ap.add_argument("--tuned", action="store_true", help="latency options on (GDAKI: zero-copy descriptor, side-branch "
                     "post; GIN: adaptive contexts; CPU verbs: spinning worker, inline posting)")
     a = ap.parse_args()
+    assert a.variants.split(",")[0] == "5a", "the first variant must be 5a (the reference output)"
     rank, world, local = hd.init()
     n = world // 2
     infer = rank < n
@@ -78,7 +82,7 @@ def main():
         model = HSTU(cfg)
         b = Batch([a.L] * a.B, [a.C] * a.B)
         items = torch.randint(0, cfg.n_items, (b.total_q,), device="cuda", generator=torch.Generator("cuda").manual_seed(5))
-        out = {}
+        out, ref = {}, None
         with torch.inference_mode():
             for variant in a.variants.split(","):
                 slow = 0 if variant == "5a" else int(a.slow_ms * 1e6)
@@ -110,7 +114,7 @@ def main():
                 src.eager = False                   # graph replays: split posting allowed
                 if hasattr(src, "capture_post"):
                     src.capture_post()
-                for trial in range(3):
+                for trial in range(a.trials):
                     torch.cuda.synchronize()
                     src.buf.zero_()                 # history rows must come from this request's transfer
                     torch.cuda.synchronize()
@@ -130,17 +134,28 @@ def main():
                         if hasattr(src, "post_replay"):
                             src.post_replay(0)
                     torch.cuda.synchronize()
-                    out.setdefault(variant, []).append(res["y"].float().clone())
+                    y = res["y"].float()
+                    if ref is None:                 # the first request of 5a is the reference output
+                        ref = y.clone()
+                    out.setdefault(variant, []).append(float((y - ref).abs().max()))
                 del g
                 src.release()
-        ref = out["5a"][0]
+        mech = ""
+        if a.transport == "verbs":   # which per-tile progress path the 'tile' variant used
+            V = VerbsKVSource
+            mech = (f"; per-tile progress: GPU word stored through GDRCopy at {tr.progress_gdr_ptr():#x}, wait mode "
+                    f"{6 if V.gdr == 2 else 5}" if V.gdr else "; per-tile progress: host word read by the attention "
+                    "(mode 4)" if V.direct else f"; per-tile progress: host word + relay v{V.relay_v} (mode 3)")
         print(f"P4 slow-producer check, {a.transport}, {a.config} B={a.B} L={a.L} C={a.C}, posting delayed "
-              f"{a.slow_ms} ms, KV rows zeroed before each request:")
-        for v, ys in out.items():
-            diffs = [float((y - ref).abs().max()) for y in ys]
+              f"{a.slow_ms} ms, KV rows zeroed before each request, {a.trials} requests per variant{mech}:")
+        for v, diffs in out.items():
             expect_equal = v != "nowait"
             ok = all(d == 0.0 for d in diffs) if expect_equal else all(d > 0.0 for d in diffs)
-            print(f"  {v:7s} max |output - 5a| per trial: {', '.join(f'{d:.3g}' for d in diffs)}  ->  "
+            nan = sum(d != d for d in diffs)
+            shown = (', '.join(f'{d:.3g}' for d in diffs) if len(diffs) <= 5 else
+                     f"non-zero in {sum(d != 0.0 for d in diffs)} of {len(diffs)} (NaN in {nan}), largest "
+                     f"{max((d for d in diffs if d == d), default=0.0):.3g}")
+            print(f"  {v:7s} max |output - 5a| per trial: {shown}  ->  "
                   f"{'PASS' if ok else 'FAIL'} ({'must equal' if expect_equal else 'must differ'})", flush=True)
     hd.barrier()
     tr.destroy()

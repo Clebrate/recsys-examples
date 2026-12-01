@@ -175,6 +175,9 @@ class P4:
             if getattr(self, "pre_launch", 0):      # raw GDAKI v3: sequence-tagged progress in device memory
                 return hstu_fwd(*args, kv_ready=self.prog.data_ptr() + 8 * l, kv_seq=self.seq_dev.data_ptr(),
                                 mode=5 | reload | (self.tile_rows << 8), trace=tr)
+            if getattr(self, "gdr", 0):             # CPU verbs v4: the worker's progress word in GPU memory (GDRCopy)
+                return hstu_fwd(*args, kv_ready=self.v.progress_gdr_ptr() + 8 * l, kv_seq=self.seq_dev.data_ptr(),
+                                mode=(6 if self.gdr == 2 else 5) | reload | (self.tile_rows << 8), trace=tr)
             if getattr(self, "direct", 0):          # CPU verbs v3: the worker's host-mapped progress word
                 return hstu_fwd(*args, kv_ready=self.v.progress_ptr() + 8 * l, kv_seq=self.seq_dev.data_ptr(),
                                 mode=4 | reload | (self.tile_rows << 8), trace=tr)
@@ -437,6 +440,8 @@ class VerbsKVSource(RemoteKV):
         self.seq_dev = torch.zeros(1, dtype=torch.int32, device=self.dev)
         self.seq = 0
         self.flags = verbs.flags_ptr()
+        if self.gdr:
+            verbs.enable_gdr_progress()     # once per engine: maps its GPU progress page for the worker
 
     _engine_seq = {}   # id(engine) -> last seq posted: the worker's flags hold the last finished seq of ANY source
 
@@ -465,6 +470,11 @@ class VerbsKVSource(RemoteKV):
     # HPOC_DIRECT=1 (per-tile v3): the attention reads the worker's progress word (host-mapped, seq-tagged) directly:
     # no relay kernel, no side branch, no per-request reset of the device progress words (attention wait mode 4)
     direct = int(os.environ.get("HPOC_DIRECT", 0))
+    # HPOC_GDR=1 (per-tile v4): the worker stores the same seq-tagged progress words into GPU memory through a GDRCopy
+    # mapping (VerbsKV.enable_gdr_progress) and the attention polls them there (wait mode 5, gpu-scope acquire, as raw
+    # GDAKI v3): no relay kernel, no side branch, no per-request reset. HPOC_GDR=2: the same with a system-scope
+    # acquire (wait mode 6), the scope the PTX memory model gives a CPU writer
+    gdr = int(os.environ.get("HPOC_GDR", 0))
     # split posting only for graph replays: an eager forward can block the host inside (a host sync before a later
     # layer's launch) before post_replay() posts that layer, so eager runs (warm-up) post everything up front. The
     # caller sets eager = False once the request's graph is captured.
@@ -486,7 +496,7 @@ class VerbsKVSource(RemoteKV):
 
     def start(self):
         self.E.seq_inc(self.seq_dev)
-        if self.p4 == "tile" and self.direct:
+        if self.p4 == "tile" and (self.direct or self.gdr):
             return
         if self.p4 == "tile":
             self.tsteps.zero_()
@@ -500,7 +510,7 @@ class VerbsKVSource(RemoteKV):
         self.E.wait_flags_seq(self.flags, l, self.seq_dev, stamp=self._tw())
 
     def end(self):
-        if not (self.p4 == "tile" and self.direct):
+        if not (self.p4 == "tile" and (self.direct or self.gdr)):
             self.p4_join()
 
     def release(self):

@@ -117,7 +117,8 @@ struct Hstu_fwd_params : public Qkv_params {
   int output_dtype;
   // POC (P4): wait for remote KV inside the kernel. kv_wait_mode 1: the producer warp spins until
   // *kv_ready >= *kv_seq before its first K/V load (acquire + fence.proxy.async); 2: griddepcontrol.wait there
-  // (programmatic dependent launch, with pdl = true). 0: unchanged kernel.
+  // (programmatic dependent launch, with pdl = true). 0: unchanged kernel. 3-6: per-tile waits (low 7 bits; chunk
+  // rows in bits 8+; see the mainloop's tile_wait: 3 relay count, 4 host word, 5 device word, 6 device word, sys scope).
   const uint32_t* kv_ready = nullptr;
   const uint32_t* kv_seq = nullptr;
   int kv_wait_mode = 0;

@@ -29,7 +29,7 @@ def ext(verbose=False):
                                  DOCA, os.path.join(DOCA, "host"), os.path.join(DOCA, "common")],
             extra_cflags=["-O3", "-fopenmp", "-std=c++17"],
             extra_cuda_cflags=["-O3", "-std=c++17", "--expt-relaxed-constexpr", "-lineinfo", "-Xcompiler", "-fopenmp"],
-            extra_ldflags=[f"-L{NCCL_HOME}/lib", "-lnccl", "-lcuda", "-libverbs", "-lgomp",
+            extra_ldflags=[f"-L{NCCL_HOME}/lib", "-lnccl", "-lcuda", "-libverbs", "-lgomp", "-lgdrapi",   # GDRCopy: container's libgdrapi
                            f"-Wl,-rpath,{NCCL_HOME}/lib", f"-L{DOCA_LIB}", "-lhpoc_doca", f"-Wl,-rpath,{DOCA_LIB}"],
             build_directory=BUILD,
             verbose=verbose,

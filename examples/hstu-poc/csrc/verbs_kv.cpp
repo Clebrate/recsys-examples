@@ -3,6 +3,8 @@
 
 #include <cuda.h>
 #include <cuda_runtime.h>
+#include <gdrapi.h>
+#include <immintrin.h>
 #include <infiniband/verbs.h>
 #include <pthread.h>
 #include <sched.h>
@@ -69,6 +71,14 @@ struct VerbsImpl {
   uint32_t* flags_dev = nullptr;
   uint64_t* prog_host = nullptr;     // tiled reads: per layer (seq << 32) | steps landed (contiguous from step 0)
   uint64_t* prog_dev = nullptr;
+  // enable_gdr_progress(): the same progress words in GPU memory instead, stored by the worker through a GDRCopy
+  // (BAR1, write-combined) mapping of a 64 KiB GPU page; the attention reads them there (no relay kernel)
+  gdr_t gdr = nullptr;
+  gdr_mh_t gdr_mh{};
+  void* gdr_raw = nullptr;           // cudaMalloc'd block holding the 64 KiB-aligned page
+  void* gdr_map = nullptr;           // CPU mapping of the page
+  volatile uint64_t* prog_gdr = nullptr;   // CPU view of the words (write only: reads through BAR1 are slow)
+  uint64_t* prog_gdr_dev = nullptr;        // device address of the words
   uint32_t* wflags_host = nullptr;   // GPU -> CPU: layer l's new K/V are ready to be written
   uint32_t* wflags_dev = nullptr;
   uint32_t* done_host = nullptr;     // CPU -> GPU: request seq's writes are durable
@@ -244,7 +254,19 @@ static void poll_tiled(VerbsImpl* p, Job& j) {
       if (d != done[l]) {
         done[l] = d;
         const uint64_t v = d >= j.n_steps[l] ? 0x7fffffffull : (uint64_t)d;   // complete: one read tells the relay
-        __atomic_store_n(&p->prog_host[l], ((uint64_t)j.seq << 32) | v, __ATOMIC_RELEASE);
+        const uint64_t w = ((uint64_t)j.seq << 32) | v;
+        if (p->prog_gdr) {
+          // GPU memory through the write-combined BAR1 mapping: one aligned 8-byte store, which leaves the WC buffer
+          // as one 8-byte chunk (one PCIe write whose DWs, Relaxed Ordering clear, update in increasing address
+          // order: seq, the high DW, never shows ahead of its steps), then sfence to push it out at once instead of
+          // at the next serializing event
+          std::atomic_thread_fence(std::memory_order_release);
+          p->prog_gdr[l] = w;
+          _mm_sfence();
+        }
+        // the host word too (off the critical path once the GPU word is out): relay and direct sources on this
+        // engine keep working after enable_gdr_progress()
+        __atomic_store_n(&p->prog_host[l], w, __ATOMIC_RELEASE);
         if (p->trace) trace_ev(p, l, d);
       }
     }
@@ -450,7 +472,12 @@ static void worker_main(VerbsImpl* p) {
       p->err = e.what();
     }
     p->cpu_ns += thread_ns() - t0;
-    p->done++;
+    {
+      // under the mutex: wait_idle() tests done under it, so an increment between its test and its sleep (and the
+      // notification with it) can no longer be lost
+      std::lock_guard<std::mutex> lk(p->mu);
+      p->done++;
+    }
     p->cv_idle.notify_all();
   }
 }
@@ -584,6 +611,57 @@ void* VerbsKV::buffer() const { return p_->buf; }
 int64_t VerbsKV::bytes() const { return (int64_t)p_->bytes; }
 uint64_t VerbsKV::flags_device_ptr() const { return (uint64_t)p_->flags_dev; }
 uint64_t VerbsKV::progress_device_ptr() const { return (uint64_t)p_->prog_dev; }
+uint64_t VerbsKV::progress_gdr_device_ptr() const { return (uint64_t)p_->prog_gdr_dev; }
+
+void VerbsKV::enable_gdr_progress() {
+  if (p_->prog_gdr) return;
+  if (!p_->gpu) throw std::runtime_error("verbs: GDRCopy progress words need the GPU-buffer (inference) engine");
+  wait_idle();   // no request in flight while the worker's progress target changes
+  int prev_dev = -1;
+  CUDACHK(cudaGetDevice(&prev_dev));
+  CUDACHK(cudaSetDevice(p_->cuda_dev));
+  gdr_t g = gdr_open();
+  if (!g) {
+    cudaSetDevice(prev_dev);
+    throw std::runtime_error("verbs: gdr_open failed (GDRCopy: is /dev/gdrdrv visible?)");
+  }
+  const size_t page = 1 << 16;   // GPU page: gdr_map needs a 64 KiB-aligned start; pin a 64 KiB multiple
+  void* raw = nullptr;
+  void* map = nullptr;
+  bool pinned = false;
+  gdr_mh_t mh{};
+  auto fail = [&](const char* what) {
+    if (map) gdr_unmap(g, mh, map, page);
+    if (pinned) gdr_unpin_buffer(g, mh);
+    gdr_close(g);
+    if (raw) cudaFree(raw);
+    cudaSetDevice(prev_dev);
+    throw std::runtime_error(std::string("verbs: ") + what);
+  };
+  if (cudaMalloc(&raw, 2 * page) != cudaSuccess) fail("cudaMalloc of the progress page failed");
+  const CUdeviceptr d = ((CUdeviceptr)raw + page - 1) & ~(CUdeviceptr)(page - 1);
+  unsigned one = 1;   // CUDA memory operations on the page synchronize with BAR1 accesses (GPUDirect RDMA guide)
+  if (cuPointerSetAttribute(&one, CU_POINTER_ATTRIBUTE_SYNC_MEMOPS, d) != CUDA_SUCCESS)
+    fail("cuPointerSetAttribute(SYNC_MEMOPS) failed");
+  if (cudaMemset((void*)d, 0, page) != cudaSuccess || cudaDeviceSynchronize() != cudaSuccess)
+    fail("zeroing the progress page failed");
+  if (gdr_pin_buffer(g, d, page, 0, 0, &mh) != 0) fail("gdr_pin_buffer failed");
+  pinned = true;
+  if (gdr_map(g, mh, &map, page) != 0) {
+    map = nullptr;
+    fail("gdr_map failed");
+  }
+  gdr_info_t info{};
+  if (gdr_get_info(g, mh, &info) != 0) fail("gdr_get_info failed");
+  p_->gdr = g;
+  p_->gdr_mh = mh;
+  p_->gdr_raw = raw;
+  p_->gdr_map = map;
+  p_->prog_gdr_dev = (uint64_t*)d;
+  // no job is in flight (wait_idle above); the next one reaches the worker through submit()'s mutex, after this store
+  p_->prog_gdr = (volatile uint64_t*)((char*)map + (d - info.va));
+  CUDACHK(cudaSetDevice(prev_dev));
+}
 
 int VerbsKV::gdr_writes_ordering() const { return p_->gdr_order; }
 
@@ -711,6 +789,16 @@ void VerbsKV::destroy() {
   p_->stop_a = true;
   p_->cv.notify_all();
   if (p_->worker.joinable()) p_->worker.join();
+  if (p_->gdr) {   // the worker (the only writer) has stopped: unmap and unpin before the page is freed
+    p_->prog_gdr = nullptr;
+    gdr_unmap(p_->gdr, p_->gdr_mh, p_->gdr_map, 1 << 16);
+    gdr_unpin_buffer(p_->gdr, p_->gdr_mh);
+    gdr_close(p_->gdr);
+    p_->gdr = nullptr;
+    p_->gdr_map = nullptr;
+  }
+  if (p_->gdr_raw) cudaFree(p_->gdr_raw);
+  p_->gdr_raw = nullptr;
   for (auto* q : p_->qps) ibv_destroy_qp(q);
   p_->qps.clear();
   if (p_->mr) ibv_dereg_mr(p_->mr);

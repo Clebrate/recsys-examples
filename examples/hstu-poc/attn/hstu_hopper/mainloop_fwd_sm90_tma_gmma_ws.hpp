@@ -505,8 +505,31 @@ struct CollectiveMainloopFwd {
     // mode 4 (CPU verbs, direct): *kv_ready is the worker's 64-bit progress word (seq << 32 | steps) in host-mapped
     // memory, read over PCIe with system-scope acquire; no relay kernel, no per-request reset
     // mode 5 (raw GDAKI, post kernel outside the graph): the same 64-bit seq-tagged word in device memory (gpu scope)
-    const uint32_t kv_want = (kv_tile_mode == 4 || kv_tile_mode == 5) ? *mainloop_params.kv_seq : 0u;
+    // mode 6 (CPU verbs, GDRCopy): the word in device memory, stored by the CPU worker through a BAR1 mapping; read
+    // with a system-scope acquire, the scope that includes a host writer (mode 5 otherwise)
+    const uint32_t kv_want =
+        (kv_tile_mode == 4 || kv_tile_mode == 5 || kv_tile_mode == 6) ? *mainloop_params.kv_seq : 0u;
     auto tile_wait = [&](int nb) {
+      if (kv_tile_mode == 6) {
+        const int start = nb * static_cast<int>(get<1>(TileShape_MNK{}));
+        if (start < kv_hist_len) {
+          const int need = (kv_hist_len - start + kv_tile_rows - 1) / kv_tile_rows;
+          if (kv_reload || kv_got < need) {
+            unsigned long long p;
+            int got;
+            int spins = 0;
+            do {
+              asm volatile("ld.acquire.sys.global.u64 %0, [%1];" : "=l"(p)
+                           : "l"(reinterpret_cast<const unsigned long long*>(mainloop_params.kv_ready)) : "memory");
+              got = (uint32_t)(p >> 32) == kv_want ? (int)(p & 0xffffffffull) : 0;
+              ++spins;
+            } while (got < need);
+            asm volatile("fence.proxy.async.global;" ::: "memory");
+            kv_got = got;
+            if (spins > 1) hpoc_trace_wait(mainloop_params.kv_trace);
+          }
+        }
+      }
       if (kv_tile_mode == 5) {
         const int start = nb * static_cast<int>(get<1>(TileShape_MNK{}));
         if (start < kv_hist_len) {

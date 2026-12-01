@@ -96,6 +96,10 @@ def timeline_cell(model, cfg, src, fwd, pre, post, tracer, n_req):
             pre(i)
             fwd()
             post(i)
+            # one warm-up request at a time: the CPU verbs worker moves a progress word on to the next request's tag
+            # as soon as this request's data landed, and an attention that checks the tag (direct, GDRCopy) would
+            # wait forever if it ran only after that
+            s.synchronize()
     torch.cuda.current_stream().wait_stream(s)
     torch.cuda.synchronize()
     if v is not None:
@@ -214,6 +218,7 @@ def run_cell(model, cfg, mode, hist, cand, args, extra_sources):
             pre(i)
             fwd()
             post(i)
+            s.synchronize()   # one warm-up request at a time: see timeline_cell
     torch.cuda.current_stream().wait_stream(s)
     torch.cuda.synchronize()
     if getattr(args, "eager", False):     # P4: no CUDA graph, launch every kernel per request
