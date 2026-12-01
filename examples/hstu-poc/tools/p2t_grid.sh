@@ -8,7 +8,7 @@
 # mode = transport.level.variant: transport verbs|raw|gdaki|proxy; level b (basic), b2 (basic again: run-to-run
 # noise), t (--tuned: every option), zc (GDAKI zero-copy descriptor only), spin (verbs spinning worker only),
 # ac (GIN adaptive contexts only); variant 5a|pdl|pdl_early|fused|tile (P4 wait variants; tile = per-tile waits on
-# every mechanism). Builds: ext_v18 / attn_v6 (per-tile v2 and raw GDAKI v3, levels t2 and pl: docs/sol.md); ext_v13 / attn_v2 (raw GDAKI
+# every mechanism). Builds: ext_v20 / attn_v6 (default, levels t4s and pl: docs/results.md Appendix C); ext_v13 / attn_v2 (raw GDAKI
 # per-tile); ext_v12 (GIN per-tile); earlier P2t runs used ext_v8 / attn and ext_v9 / attn_v2 (CPU verbs per-tile).
 set -u
 J=$1; GRIDN=$2; MODES=$3
@@ -18,9 +18,9 @@ R=${P2T_OUT:-$D/hstu-kv-rdma/results/p2t}   # P2T_OUT: e.g. results/p2t_ctl for 
 S=$POC/scripts/srun2.sh
 mkdir -p $R
 cd "$POC"
-# ext_v20 / attn_v6 (default): the report's attention build (attention sources unchanged since 1196d77) and the
-# extension with GDRCopy progress words (levels t4, t4s). The report's campaigns ran ext_v18 / attn_v6 (sources up to
-# 1196d77); results/p2g and tl8 ran ext_v19 / attn_v7 (9ecd29f). A build directory rebuilds in place when its sources
+# ext_v20 / attn_v6 (default): the builds of the report's final campaign (results/p2final, results/tlfinal): the
+# attention sources unchanged since 1196d77 and the extension with GDRCopy progress words (levels t4, t4s). Earlier
+# campaigns ran ext_v18 / attn_v6 (results/p2f, tl7) and ext_v19 / attn_v7 (results/p2g, tl8; 9ecd29f). A build directory rebuilds in place when its sources
 # change: a new source state gets a new directory
 export HPOC_BUILD_DIR=${HPOC_BUILD_DIR:-$POC/build/ext_v20}
 AB=${HPOC_ATTN_BUILD_DIR:-$POC/build/attn_v6}

@@ -87,11 +87,18 @@ scripts/srun2.sh -j JOB -n 1 -e NCCL_GIN_TYPE=3 -e NCCL_RMA_DISABLE=1 -- python 
 ```
 Always set `NCCL_RMA_DISABLE=1` for GIN (otherwise NCCL's host-RMA progress thread spins a core).
 
-Per-tile wait options (environment, `--p4 tile --tuned`): `HPOC_SPLIT_POST=1 HPOC_RELAY=2` (CPU verbs v2: split
-posting, one-read relay), `HPOC_RAW_POST=2` (raw GDAKI v2: exclusive queue pairs, publisher warp),
-`HPOC_RAW_PRELAUNCH=1` (raw GDAKI v3: the v2 post kernel launched before the graph, sequence-tagged progress),
-`HPOC_TILE_ROWS` (chunk rows, default 128). `bench/grid.py --timeline N` traces N more requests per grid point
-(`docs/sol.md` §6); `tools/tl_grid.sh` and `tools/p2t_grid.sh` take the levels `t2` and `pl` for these options.
+Per-tile wait options (environment, `--p4 tile --tuned`; both implementations need `--isolated`). CPU verbs
+per-tile: `HPOC_SPLIT_POST=1 HPOC_GDR=2` (split posting; the worker stores each layer's progress word into GPU memory
+through GDRCopy, and the attention reads it with a system-scope acquire). Its measured options (`docs/results.md`
+§4.2): `HPOC_GDR=1` (a GPU-scope acquire of the same word); without `HPOC_GDR`, a relay kernel that copies the
+worker's host word to the GPU, reading one word per poll with `HPOC_RELAY=2` (one-read relay) and a flag and the word
+without it (flag-and-word relay); `HPOC_DIRECT=1` (the attention polls the host word over PCIe);
+`HPOC_TILE_RELOAD=1` (the progress reloaded at every tile). Raw GDAKI per-tile: `HPOC_RAW_POST=2
+HPOC_RAW_PRELAUNCH=1` (exclusive queue pairs and a publisher warp; the post kernel in its own graph, launched before
+the request graph, with sequence-tagged progress). `HPOC_TILE_ROWS` sets the chunk rows (default 128).
+`bench/grid.py --timeline N` traces N more requests per grid point (`docs/sol.md` §6); `tools/tl_grid.sh` and
+`tools/p2t_grid.sh` take the levels `t4s` (CPU verbs per-tile) and `pl` (raw GDAKI per-tile), and
+`tools/final_grid.sh` runs the plain-run grid of the report.
 
 **Objective of the comparison:** the highest throughput at a fixed p99 end-to-end latency, with per-request latency alongside. The baseline grid comes first; the GPU-SM vs CPU-core balance of transfer work is a later phase (P6).
 

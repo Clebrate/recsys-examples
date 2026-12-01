@@ -75,10 +75,10 @@ Rendered sequence diagrams of one request, at the level of kernels and calls wit
     `seq` read from `kv_seq` once per kernel), until `got` is at least `need`; then it issues
     `fence.proxy.async.global` so the TMA (async proxy) loads that follow see the landed bytes. The value it saw is
     kept in a register, so the tiles it already covers skip the load and the fence.
-- Mode 5 ([line 510](../attn/hstu_hopper/mainloop_fwd_sm90_tma_gmma_ws.hpp#L510)) is the same wait with a gpu-scope acquire,
+- Mode 5 ([line 510](../attn/hstu_hopper/mainloop_fwd_sm90_tma_gmma_ws.hpp#L510)) is the same wait with a GPU-scope acquire,
   `ld.acquire.gpu`; mode 3 ([line 550](../attn/hstu_hopper/mainloop_fwd_sm90_tma_gmma_ws.hpp#L550)) spins with `ld.acquire.gpu` on
   an untagged 32-bit step count. CPU verbs uses the system scope: it is the scope at which the PTX memory model makes
-  a GPU load synchronize with a CPU thread's store (§7 lists the gpu-scope option).
+  a GPU load synchronize with a CPU thread's store (§7 lists the GPU-scope option).
 - V tiles are loaded after the K tile of the same block, so the K tile's wait covers them.
 - The kernel is launched at once, like the fused wait: launch and prologue overlap the transfer, and CTAs whose query
   rows only see landed tiles never wait.
@@ -148,7 +148,7 @@ bottom box is the attention's per-tile wait (§3). Schematic, not to scale.*
 - the main stream runs the forward; each layer's attention spins in `tile_wait` (§3) on the worker's word, and
   `end()` has no branch to join.
 
-The options of CPU verbs per-tile, each measured as a change from this implementation, are in §7.
+The options of CPU verbs per-tile, each measured against this implementation, are in §7.
 
 ## 5. Raw GDAKI (DOCA GPUNetIO, no CPU)
 
@@ -225,12 +225,12 @@ request (§4.2 of results.md).
   and the caching allocator's `cudaFree` does too, so a kernel that never exits would hang the process. The post
   kernel is an ordinary kernel, launched per request.
 
-**The options of CPU verbs per-tile.** Each is measured as a change from the implementation of §4 (level t4s of the
+**The options of CPU verbs per-tile.** Each is measured against the implementation of §4 (level t4s of the
 measurements, `verbs.t4s.tile`: `--tuned`, `HPOC_SPLIT_POST=1`, `HPOC_GDR=2`) in [sol.md](sol.md) §7, and each is
 checked under a slow producer (§8):
-- **The gpu-scope acquire** (level t4: `HPOC_GDR=1`): the attention polls the same word in GPU memory with
+- **The GPU-scope acquire** (level t4: `HPOC_GDR=1`): the attention polls the same word in GPU memory with
   `ld.acquire.gpu`, wait mode 5, the instructions of raw GDAKI's wait ([line 180](../hstu_poc/kvsource.py#L180)). The
-  PTX memory model does not specify that a gpu-scope acquire synchronizes with a CPU thread's store, so this option
+  PTX memory model does not specify that a GPU-scope acquire synchronizes with a CPU thread's store, so this option
   rests on the tests of §8. Latency change: a tie at all 24 cells (from 0.9% faster at S, one user, 1k to 0.6% slower
   at L, one user, 0.5k).
 - **No split posting** (level g4s: `HPOC_GDR=2` without `HPOC_SPLIT_POST`): every layer is posted before the graph
@@ -244,18 +244,18 @@ checked under a slow producer (§8):
   [`relay_tiles2_kernel`](../csrc/kvutil.cu#L158) polls the host word over PCIe, one read per poll (the word
   itself marks a complete layer). Whenever the steps under this request's tag grow, the relay issues
   `__threadfence_system()`, then an `st.release.gpu` of `tsteps[l]`, which the attention polls in mode 3 (§3);
-  `end()` joins the side branch at the end of the graph. Latency change: slower at 4 of the 24 cells, by 2.2–3.0%
-  (S 0.5k and 1k, M and L 0.5k, one user; at most 22 µs, L, one user, 0.5k), and a tie at the other 20; the last
-  layer's attention ends 7–11 µs (4–9 µs with the word in GPU memory; one user, transfer-bound requests) after the
-  last byte.
+  `end()` joins the side branch at the end of the graph. Latency change: CPU verbs per-tile is faster at 4 of the 24
+  cells, by 2.2–2.9% (S 0.5k and 1k, M and L 0.5k, one user; up to 22 µs, L, one user, 0.5k), and ties at the other
+  20; the last layer's attention ends 7–11 µs (4–9 µs with the word in GPU memory; one user, transfer-bound
+  requests) after the last byte.
 - **The flag-and-word relay** (levels sp with split posting and t without; `HPOC_RELAY` unset):
   [`relay_tiles_kernel`](../csrc/kvutil.cu#L131) reads the layer's flag and its progress word on every poll (two
-  PCIe reads per poll). Latency change: slower at 4 of the 24 cells with split posting (level sp: by 2.3–3.4%) and
-  without it (level t: by 2.9–4.1%), at S 0.5k and 1k and M and L 0.5k with one user (at most 25 and 30 µs, L, one
-  user, 0.5k), and a tie at the other 20.
-- **The one-read relay without split posting** (level rl: `HPOC_RELAY=2`). Latency change: slower at 4 of the 24
-  cells, by 3.3–4.2% (S 0.5k and 1k, M and L 0.5k, one user; at most 32 µs, L, one user, 0.5k), and a tie at the
-  other 20.
+  PCIe reads per poll). Latency change: CPU verbs per-tile is faster at 4 of the 24 cells than this relay with split
+  posting (level sp: by 2.3–3.3%) and without it (level t: by 2.8–4.0%), at S 0.5k and 1k and M and L 0.5k with one
+  user (up to 25 and 30 µs, L, one user, 0.5k), and ties at the other 20.
+- **The one-read relay without split posting** (level rl: `HPOC_RELAY=2`). Latency change: CPU verbs per-tile is
+  faster at 4 of the 24 cells, by 3.2–4.1% (S 0.5k and 1k, M and L 0.5k, one user; up to 32 µs, L, one user, 0.5k),
+  and ties at the other 20.
 - **The attention reading the host word** (level t3: `HPOC_SPLIT_POST=1`, `HPOC_DIRECT=1`): no relay kernel and no
   word in GPU memory; the attention polls the worker's host word `prog_host[l]` directly over PCIe, wait mode 4 on the
   host word ([line 181](../hstu_poc/kvsource.py#L181)), so every poll of its load warp is a PCIe read. A layer's
@@ -280,7 +280,7 @@ Schematic, not to scale.*
   part another 2 ms after the first), KV rows zeroed before each request. Every variant must equal the output of the
   per-layer wait kernel without delay bit for bit; a variant with no wait must differ. The check runs the final
   implementations and every per-tile option of §5 and §7 (CPU verbs: the word in GPU memory with system- and
-  gpu-scope acquire, with and without split posting and with the progress reloaded at every tile, both relays with
+  GPU-scope acquire, with and without split posting and with the progress reloaded at every tile, both relays with
   and without split posting, the attention reading the host word; raw GDAKI: both post kernels and the post graph;
   GIN) on M, 2 users, 4k; S, 1 user, 1k; L, 1 user, 0.5k ([`tools/p4f_check.sh`](../tools/p4f_check.sh), log in the
   study folder's `logs/p4f_check_final.log`): 108 checks pass and none fails (42 runs; the 12 no-wait controls, whose
@@ -290,7 +290,7 @@ Schematic, not to scale.*
   the 8-byte store never shows the sequence number of one request with the steps of the request before it.
   Without delay, each request posted and consumed as in the measurements and the KV rows zeroed before each, 2,000
   requests per cell in 4 cells (S, 1 user, 1k; L, 1 user, 0.5k; M, 2 users, 4k; L, 8 users, 4k) give the reference
-  output bit for bit, with the system- and with the gpu-scope acquire (log in the study folder's
+  output bit for bit, with the system- and with the GPU-scope acquire (log in the study folder's
   `logs/p4g_check_v20.log`). A word that showed ahead of its data, or a tag ahead of its steps, would let the
   attention compute on zeroed rows.
 - Every grid point compares the last request's fetched rows with the store's seeded data pattern (0 mismatches).

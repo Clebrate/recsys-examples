@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Sequence diagrams of the per-tile fetch, for docs/per-tile-walkthrough.md and docs/rdma-101.md (schematic, not measured):
   per-tile-verbs.png        CPU verbs: split posting, progress words stored into GPU memory through GDRCopy, no relay
-                            kernel (HPOC_SPLIT_POST=1, HPOC_GDR=2: level t4s; HPOC_GDR=1: t4, the gpu-scope option)
+                            kernel (HPOC_SPLIT_POST=1, HPOC_GDR=2: level t4s; HPOC_GDR=1: t4, the GPU-scope option)
   per-tile-raw.png          raw GDAKI: post kernel in its own graph (HPOC_RAW_POST=2, HPOC_RAW_PRELAUNCH=1)
   per-tile-verbs-relay.png  CPU verbs, relay option: split posting (HPOC_SPLIT_POST=1), one-read relay (HPOC_RELAY=2)
 One column per thing that runs code, time flowing down (not to scale), numbered boxes in step order with each step's
@@ -441,7 +441,7 @@ def raw():
 def bottom_box_gdr(steps_box):
     """The per-tile wait of CPU verbs: mode 4 (t4s) or mode 5 (t4) on the worker's word in GPU memory."""
     b = bottom_box(5, steps_box)
-    b["title"] = ("Per-tile wait inside hstu_fwd (t4: mode 5; t4s: mode 4): one elected lane of each CTA's producer "
+    b["title"] = ("Per-tile wait inside hstu_fwd (t4s: mode 4; option t4: mode 5): one elected lane of each CTA's producer "
                   "warp, before each K tile's TMA load")
     b["refs"] = ("attn/hstu_hopper/mainloop_fwd_sm90_tma_gmma_ws.hpp: tile_wait :@tw, mode 5 :@m5, mode 4 :@m4, "
                  "seq :@sq; called at :@c1 before every key block (BF16, head_dim 128/256: IntraWGOverlap = false, :@ov)")
@@ -461,7 +461,7 @@ def bottom_box_gdr(steps_box):
     b["note"] = ("kv_ready = prog_gdr_dev + 8·l, the worker's word in this GPU's own memory (box 3 stores it through "
                  "the BAR1 mapping), so the poll is a load from GPU memory: no PCIe read, no relay kernel. t4 and t4s "
                  "differ only in the acquire's scope: system scope (t4s) is the one the PTX memory model gives a CPU "
-                 "writer; the gpu-scope acquire (t4) is not specified to synchronize with the worker's store and rests "
+                 "writer; the GPU-scope acquire (t4) is not specified to synchronize with the worker's store and rests "
                  "on the tests (tools/p4g_check.sh). " + b["note"])
     b["marks"]["m4"] = (MAINLOOP, "if (kv_tile_mode == 4) {")
     del b["marks"]["m3"]
@@ -480,7 +480,7 @@ def verbs_gdr():
                  iso=("grid.py", "if args.isolated and prev is not None:"),
                  wc=("verbs_kv.cpp", "static void poll_tiled(>>one aligned 8-byte store"))
     S = Seq("CPU verbs: how one request's history K/V is fetched with per-tile waits (progress word in GPU memory)",
-            "Split posting (HPOC_SPLIT_POST=1), GDRCopy progress words (HPOC_GDR=1: mode 5, t4; =2: mode 4, t4s), "
+            "Split posting (HPOC_SPLIT_POST=1), GDRCopy progress words (HPOC_GDR=2: mode 4, t4s; option =1: mode 5, t4), "
             "spinning worker + inline posting* (--tuned), 4 QPs, isolated requests",
             lanes, [], marks)
     S.box(0, 0, "once per engine: enable_gdr_progress()", [

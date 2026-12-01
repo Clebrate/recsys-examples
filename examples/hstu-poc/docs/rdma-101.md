@@ -171,7 +171,7 @@ verbs the CPU does all of it, down to writing the progress word into GPU memory.
   and maps it for the CPU (`gdr_map`); layer l's word sits at byte 8·l. Acting on the word relies on the two
   orderings of §2 (items 2 and 3) that are tested rather than documented.
 - **Options of CPU verbs' progress path** (the full list: [per-tile-walkthrough.md](per-tile-walkthrough.md) §7),
-  each measured in [sol.md](sol.md) §7 as a change from the implementation above (level t4s there):
+  each measured in [sol.md](sol.md) §7 against the implementation above (level t4s there):
   - **The one-read relay** (level t2): the worker writes its word only to pinned host memory, `prog_host[l]`. A
     one-thread relay kernel on a side branch of the request graph reads that word over PCIe (volatile load, then
     `__threadfence_system()`) and writes `tsteps[l]` in GPU memory with `st.release.gpu`
@@ -180,14 +180,15 @@ verbs the CPU does all of it, down to writing the progress word into GPU memory.
     [line 558](../attn/hstu_hopper/mainloop_fwd_sm90_tma_gmma_ws.hpp#L558)). A graph
     node zeroes `tsteps` every request ([line 504](../hstu_poc/kvsource.py#L504)),
     and the graph joins the side branch at its end (sequence diagram:
-    [CPU verbs with the relay option](figs/per-tile-verbs-relay.png)). Latency change: slower at 4 of the 24 cells,
-    by 2.2–3.0% (S 0.5k and 1k, M and L 0.5k, one user; at most 22 µs, L, one user, 0.5k), and a tie at the other 20.
+    [CPU verbs with the relay option](figs/per-tile-verbs-relay.png)). Latency change: CPU verbs per-tile is faster
+    at 4 of the 24 cells, by 2.2–2.9% (S 0.5k and 1k, M and L 0.5k, one user; up to 22 µs, L, one user, 0.5k), and
+    ties at the other 20.
   - **The attention reading the host word** (level t3): the worker writes only `prog_host[l]`, and the attention
     polls it directly, without a relay, so every poll of its load warp is a PCIe read. Latency change: slower at 14
     of the 24 cells, by up to 14.3% (L, one user, 0.5k: 108 µs) and 9.6% (S, eight users, 0.5k), and a tie at the
     other 10 (within 0.4%).
-  - **The gpu-scope acquire** (level t4): the attention reads the same word in GPU memory with `ld.acquire.gpu`
-    (mode 5, raw GDAKI's wait). The PTX memory model does not specify that a gpu-scope acquire synchronizes with a CPU
+  - **The GPU-scope acquire** (level t4): the attention reads the same word in GPU memory with `ld.acquire.gpu`
+    (mode 5, raw GDAKI's wait). The PTX memory model does not specify that a GPU-scope acquire synchronizes with a CPU
     thread's store (§2, item 3), so this option rests on the tests. Latency change: a tie at all 24 cells (from 0.9%
     faster at S, one user, 1k to 0.6% slower at L, one user, 0.5k).
 - **`post_replay` posts layers 1 to n−1.** It is the second half of the posting: `ibv_post_send` writes the WQEs

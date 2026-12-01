@@ -12,9 +12,9 @@ R=${TL_OUT:-$D/hstu-kv-rdma/results/tl}
 S=$POC/scripts/srun2.sh
 mkdir -p $R
 cd "$POC"
-# ext_v20 / attn_v6 (default): the report's attention build (attention sources unchanged since 1196d77) and the
-# extension with GDRCopy progress words (levels t4, t4s). The report's campaigns ran ext_v18 / attn_v6 (sources up to
-# 1196d77); results/p2g and tl8 ran ext_v19 / attn_v7 (9ecd29f). A build directory rebuilds in place when its sources
+# ext_v20 / attn_v6 (default): the builds of the report's final campaign (results/p2final, results/tlfinal): the
+# attention sources unchanged since 1196d77 and the extension with GDRCopy progress words (levels t4, t4s). Earlier
+# campaigns ran ext_v18 / attn_v6 (results/p2f, tl7) and ext_v19 / attn_v7 (results/p2g, tl8; 9ecd29f). A build directory rebuilds in place when its sources
 # change: a new source state gets a new directory
 export HPOC_BUILD_DIR=${HPOC_BUILD_DIR:-$POC/build/ext_v20}
 AB=${HPOC_ATTN_BUILD_DIR:-$POC/build/attn_v6}

@@ -56,7 +56,7 @@ number of users in one request (§2.5).
 - **Speed of light** ([sol.md](sol.md)):
   - With every operation at hardware peak and the transfer at the NIC's payload rate, the break-even would be ~33k
     history tokens for M (~35k S, ~28k L): the measured recompute runs 1.7–13× above its SoL, while fetch is within
-    0–4% of its SoL above ~2 ms per request (4–7% at three S points of 2–4 ms with 16–32 users), and fetch serving
+    0–4% of its SoL above ~2 ms per request (4–7% at three S points of 2.1–4.2 ms with 16–32 users), and fetch serving
     sits at the limit of an ideal queue at the NIC ceiling (within the resolution of the load steps).
   - Per-request timelines put the RDMA path's remaining cost on compute-bound small requests (S 0.5–1k and M 0.5k
     with one user) at 12–23 µs with CPU verbs per-tile and 7–19 µs with raw GDAKI per-tile, mostly from a later first
@@ -422,8 +422,8 @@ Small grid: history 0.5k–4k, B = 1–8.*
   24 cells, tie within 0.95%). Split posting lets the request graph launch 2–20 µs earlier with one user up to 4k (up
   to 84 µs at 16k); alone it is faster at S and M 0.5k with one user (1.6%, 1.1%) and ties elsewhere. A relay kernel
   adds a hop from the worker's last completion to the device progress word (one user, up to 4k): 5–7 µs for the
-  flag-and-word relay, 2–4 µs for the one-read relay, which alone changes latency by at most 0.4% (a tie at every
-  cell). The word in GPU memory has no such hop: the last attention ends 1.7–3.6 µs sooner after the last data than
+  flag-and-word relay, 2–4 µs for the one-read relay; reading one word instead of two changes latency by at most
+  0.5% (a tie at every cell, with or without split posting). The word in GPU memory has no such hop: the last attention ends 1.7–3.6 µs sooner after the last data than
   with the one-read relay (transfer-bound requests, one user), and CPU verbs per-tile is 2.2–4.1% faster than each of
   the four relay variants (either relay, with or without split posting) at S 0.5–1k, M 0.5k and L 0.5k with one user
   and ties them elsewhere. Exclusive queue pairs cut posting a layer on the GPU from 6.7–8.5 µs to 2.7–3.0 µs with
@@ -505,7 +505,7 @@ is the speed of light of [sol.md](sol.md), which also bounds the compute at hard
   requests whose transfer and compute take about equally long (M at 1k with one user and at 0.5k with two: 9.9%
   and 10.1%).
 - **Against a full speed-of-light model** ([sol.md](sol.md)), which also bounds the compute at hardware peak, the
-  fastest implementation is within 0–4% of its SoL above ~2 ms per request, except three S points of 2–4 ms with
+  fastest implementation is within 0–4% of its SoL above ~2 ms per request, except three S points of 2.1–4.2 ms with
   16–32 users (4–7%). With one user up to 4k, the last byte of CPU verbs per-tile lands 6–24 µs after the SoL transfer
   end (raw GDAKI per-tile: 21–36 µs), and on transfer-bound requests 44–60 µs of compute follow it against 2–6 µs at SoL. What
   remains on small requests is the candidates' compute: the local hit runs 5–22× its SoL with one user. That is not

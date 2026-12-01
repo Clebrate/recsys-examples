@@ -30,11 +30,11 @@ BASE = "verbs.b.5a"
 # memory through GDRCopy, read with a system-scope acquire; raw GDAKI: + exclusive queue pairs, publisher warp and
 # post graph); the other CPU verbs and raw GDAKI per-tile rows are options of these (ablations)
 FINAL_TILE = {"verbs": "verbs.t4s.tile", "raw": "raw.pl.tile", "gdaki": "gdaki.t.tile", "proxy": "proxy.t.tile"}
-ABLATED_TILE = {"verbs.t.tile": "all options, per-tile wait with a relay kernel, no split posting",
-                "verbs.t2.tile": "all options, per-tile wait with the one-read relay kernel",
-                "verbs.t4.tile": "all options, per-tile wait, gpu-scope acquire of the progress",
-                "raw.t.tile": "all options, per-tile wait without exclusive queue pairs, publisher warp and post graph",
-                "raw.t2.tile": "all options, per-tile wait without post graph"}
+ABLATED_TILE = {"verbs.t.tile": "per-tile wait with the flag-and-word relay kernel, no split posting",
+                "verbs.t2.tile": "per-tile wait with the one-read relay kernel",
+                "verbs.t4.tile": "per-tile wait with a GPU-scope acquire of the progress",
+                "raw.t.tile": "per-tile wait without exclusive queue pairs, publisher warp and post graph",
+                "raw.t2.tile": "per-tile wait without post graph"}
 PAIRS = [("raw.pl.tile", "verbs.t4s.tile", "raw GDAKI per-tile vs CPU verbs per-tile"),
          ("gdaki.t.tile", "verbs.t4s.tile", "GIN-GDAKI per-tile vs CPU verbs per-tile"),
          ("proxy.t.tile", "verbs.t4s.tile", "GIN-Proxy per-tile vs CPU verbs per-tile"),
@@ -43,7 +43,7 @@ PAIRS = [("raw.pl.tile", "verbs.t4s.tile", "raw GDAKI per-tile vs CPU verbs per-
          ("gdaki.t.tile", "gdaki.t.fused", "GIN-GDAKI per-tile vs its fused wait"),
          ("proxy.t.tile", "proxy.t.fused", "GIN-Proxy per-tile vs its fused wait"),
          ("verbs.t4s.tile", "verbs.t2.tile", "CPU verbs per-tile: GPU-memory progress word vs one-read relay kernel"),
-         ("verbs.t4s.tile", "verbs.t4.tile", "CPU verbs per-tile: system-scope vs gpu-scope acquire of the progress"),
+         ("verbs.t4s.tile", "verbs.t4.tile", "CPU verbs per-tile: system-scope vs GPU-scope acquire of the progress"),
          ("verbs.t4s.tile", "verbs.t.tile", "CPU verbs per-tile: with vs without split posting and GPU-memory progress"),
          ("verbs.t2.tile", "verbs.t.tile", "CPU verbs per-tile with a relay kernel: with vs without split posting and one-read relay"),
          ("raw.t2.tile", "raw.t.tile", "raw GDAKI per-tile: with vs without exclusive queue pairs and publisher warp"),
