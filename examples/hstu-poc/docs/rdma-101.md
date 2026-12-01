@@ -97,31 +97,81 @@ waits for its owner bit.
 
 The six pictures below follow the 16 reads of one layer through steps 0–5 (schematic, with the POC's real sizes):
 layer l of a model-M request (8 layers; K and V of 4 heads × 256 dimensions in BF16) for one user with 1,024 history
-tokens, fetched by CPU verbs with per-tile waits as in the plain-run measurements ([results.md](results.md) §4). Every
-count follows from the model's shape and three settings of the POC: chunks of 128 rows, 4 queue pairs and a path MTU
-(the largest packet payload) of 4,096 bytes.
+tokens, fetched by CPU verbs with per-tile waits as in the plain-run measurements ([results.md](results.md) §4).
 
-| Quantity | How it follows | Value |
-|---|---|---|
-| One token's K row in one layer (V the same) | 4 heads × 256 dimensions × 2 bytes (BF16) | 2 KiB |
-| Layer l's K for this user (V the same) | 1,024 rows × 2 KiB, one contiguous range in the pool and one in the GPU buffer ([line 279](../hstu_poc/kvsource.py#L279)) | 2 MiB |
-| The layer: K and V | 2 × 2 MiB | 4 MiB |
-| The request: 8 layers | 8 × 4 MiB | 32 MiB |
-| Chunk, one RDMA READ | 128 rows × 2 KiB ([line 309](../hstu_poc/kvsource.py#L309)) | 256 KiB = 262,144 B |
-| Steps per layer | 1,024 rows / 128 rows per chunk | 8 |
-| Reads (WQEs) per layer | 8 steps × 2 chunks (one of K, one of V) | 16 |
-| Queue pairs | `--nqp 4` in every run | 4 |
-| WQEs per QP and layer | 16 reads / 4 QPs, round-robin ([line 205](../csrc/verbs_kv.cpp#L205)) | 4 |
-| Doorbells per layer | one chained `ibv_post_send` per QP ([line 229](../csrc/verbs_kv.cpp#L229)) | 4 |
-| Packets per chunk | 262,144 B / 4,096 B ([path MTU](../csrc/verbs_kv.cpp#L582)) | 64 |
-| Packets per layer | 16 × 64 | 1,024 |
-| Link time per layer | 4,194,304 B / 49.68 GB/s, the payload ceiling ([sol.md](sol.md) §1) | 84.4 µs |
-| CQEs per layer | one per WQE, all signaled | 16 |
+Every value in the example is one of three kinds: an **input** (the model or the request), an **impl** choice (made by
+the POC, and changeable) or an **RDMA limit** (set by the hardware or the protocol). The first table lists them; the
+second derives every count from them. A **token's K vector** (or V vector) is its H × d values in one layer. A
+**block** is one user's K, or V, in one layer: L tokens stored together in one place. A **chunk** is part of a block,
+and one chunk is one RDMA READ.
 
-The chunk stays at 128 rows unless a request would post more than 2,048 reads
-([line 302](../hstu_poc/kvsource.py#L302)); this one posts 8 layers × 16 = 128. The user's slot in the pool is laid out
-like the GPU buffer, layer by layer, K then V: for this request each range is 1,024 rows, so layer l's K starts (2l) ×
-2 MiB and its V (2l + 1) × 2 MiB into the slot.
+| Symbol | Meaning | Value | Type | Set in |
+|---|---|---|---|---|
+| ℓ | model layers | 8 | input | model M ([line 46](../hstu_poc/model.py#L46)) |
+| H | attention heads | 4 | input | model M (same line) |
+| d | head size (values per head) | 256 | input | model M (same line) |
+| b | bytes per value (BF16) | 2 | input | [line 33](../hstu_poc/model.py#L33) |
+| B | users per request | 1 | input | the request |
+| L | history length per user (tokens) | 1,024 | input | the request |
+| — | each block sits in one contiguous range of memory, in the pool and in the GPU buffer | — | impl | [line 279](../hstu_poc/kvsource.py#L279) |
+| T₀ | default chunk size (tokens) | 128 | impl | `HPOC_TILE_ROWS` ([line 307](../hstu_poc/kvsource.py#L307)) |
+| — | chunk size rounded up to a multiple of 64 tokens | 64 | impl | [line 308](../hstu_poc/kvsource.py#L308) |
+| R_max | most reads per request | 2,048 | impl | [line 302](../hstu_poc/kvsource.py#L302) |
+| M_max | largest single read | 1 GiB | RDMA limit | device (`max_msg_sz`) |
+| G | memory buffers per WQE (one, so each chunk must be contiguous) | 1 | impl; ≤ G_max | [line 508](../csrc/verbs_kv.cpp#L508) |
+| G_max | most memory buffers per WQE | 30 | RDMA limit | device (`max_sge`) |
+| N | queue pairs (QPs) per connection | 4 | impl; ≤ N_max | `--nqp 4` in the run scripts ([line 44](../tools/p2t_grid.sh#L44)) |
+| N_max | most QPs per NIC | 262,144 | RDMA limit | device (`max_qp`) |
+| — | reads dealt to the QPs in turn: read i → QP i mod N | — | impl | [line 205](../csrc/verbs_kv.cpp#L205) |
+| — | each layer's reads go to the NIC in one call per QP, one doorbell each | — | impl | [line 229](../csrc/verbs_kv.cpp#L229) |
+| Q | send-queue capacity (WQEs per QP) | 4,096 | impl; ≤ Q_max | [line 87](../csrc/verbs_kv.cpp#L87) |
+| Q_max | largest send queue | 32,768 WQEs | RDMA limit | device (`max_qp_wr`) |
+| size_WQE | WQE slot size (a one-buffer read fills 48 B of it) | 64 B | RDMA limit | NIC format |
+| D | most reads in flight per QP | 16 | impl; ≤ D_max | issuing side [line 604](../csrc/verbs_kv.cpp#L604), answering side [line 585](../csrc/verbs_kv.cpp#L585) |
+| D_max | most reads in flight per QP that the NIC allows | 16 | RDMA limit | device (`max_qp_init_rd_atom` issuing, `max_qp_rd_atom` answering) |
+| P | packet payload size (path MTU) | 4,096 B | impl; ≤ P_max | [line 582](../csrc/verbs_kv.cpp#L582) |
+| P_max | largest packet payload (path MTU); every read, of any size, travels in packets of at most this | 4,096 B | RDMA limit | InfiniBand and RoCE (`IBV_MTU_256` … `IBV_MTU_4096`) |
+| h | header bytes per packet (+4 B on a read reply's first and last packets) | 26 B | RDMA limit | InfiniBand |
+| S_link | link speed (400 Gb/s) | 50 GB/s | RDMA limit | NIC hardware |
+| — | every read reports its completion (one CQE each) | — | impl | [line 216](../csrc/verbs_kv.cpp#L216) |
+| E | spare completion-queue entries | 16 | impl | [line 499](../csrc/verbs_kv.cpp#L499) |
+| CQ_max | largest completion queue | 4,194,303 entries | RDMA limit | device (`max_cqe`) |
+| size_CQE | CQE size | 64 B | RDMA limit | NIC format |
+
+The device limits are what the login node's ConnectX-6 reports (`ibv_devinfo -v`); the compute nodes' ConnectX-7
+accepts every impl value above, since every run connects with them. An impl value marked "≤ X_max" must stay within that
+limit. In the derived values, ⌈x⌉ means x rounded up.
+
+| # | Quantity | Formula | Example |
+|---|---|---|---|
+| 1 | bytes per token (one K or V vector) | t = H × d × b | 2 KiB |
+| 2 | data per layer / per request | 2 × B × L × t; × ℓ | 4 MiB / 32 MiB |
+| 3 | blocks per layer | 2 × B | 2 |
+| 4 | chunk size (tokens) | C = max(T₀, ⌈ℓ × 2 × B × L ÷ R_max⌉), rounded up to a multiple of 64 | max(128, 8) = 128 |
+| 5 | chunk size (bytes), the size of one read | C × t | 256 KiB (≤ M_max) |
+| 6 | chunks per block (steps) | k = ⌈L ÷ C⌉ | 8 |
+| 7 | reads per layer / per request | r = 2B × k; × ℓ | 16 / 128 (≤ R_max) |
+| 8 | reads per QP, per layer / per request | r ÷ N; × ℓ | 4 / 32 (≤ Q) |
+| 9 | doorbells per layer / per request | min(N, r); × ℓ | 4 / 32 |
+| 10 | most reads in flight | min(D × N, reads per request) | 64 |
+| 11 | packets per read / per layer | chunk bytes ÷ P; × r | 64 / 1,024 |
+| 12 | payload speed | S_link × P ÷ (P + h) | 49.68 GB/s |
+| 13 | link time per layer / per request | data ÷ payload speed | 84.4 µs / 675 µs |
+| 14 | CQEs per layer / per request | r; × ℓ | 16 / 128 |
+| 15 | completion-queue size requested | Q × N + E | 16,400 (≤ CQ_max; rdma-core rounds it up to 32,768) |
+
+**WQE : chunk : doorbell is not 1 : 1 : 1.** One chunk is one read, which is one WQE, so WQE : chunk is 1 : 1.
+Doorbells are fewer: rdma-core rings one per `ibv_post_send` call, and the POC passes each QP's reads of a layer as
+one chain (impl), so a layer has min(N, r) doorbells. Here that is 16 WQEs, 16 chunks and 4 doorbells per layer,
+4 : 4 : 1 per QP. Posting each WQE in its own call would give 1 : 1 : 1, and rdma-core would then copy each WQE into
+the doorbell page (BlueFlame). Below the chunk, the NIC cuts each read into packets of at most P, 64 per chunk here;
+packets have no WQE, doorbell or CQE of their own.
+
+No RDMA limit is reached in this example, so every value is set by the inputs and the POC's own choices. The chunk
+grows beyond T₀ only when a request would otherwise post more than R_max reads: for model M once B × L passes 16,384
+tokens (8 users with 16,384 tokens each get chunks of 1,024 tokens, 2 MiB). The user's slot in the pool is laid out
+like the GPU buffer, layer by layer, K then V: for this request each block is 1,024 tokens, so layer l's K block
+starts (2l) × 2 MiB and its V block (2l + 1) × 2 MiB into the slot.
 
 ![Step 0: setup](figs/rdma-read-0-setup.png)
 
@@ -145,12 +195,12 @@ timeout and retry counts, and at most 16 reads in flight as the requester).
 
 **Step 1 in the example.** The request thread walks the layer's steps in order and in each builds one read for K's
 chunk and one for V's ([`post_tiled_layers`](../csrc/verbs_kv.cpp#L178)). Chunk k starts 2 MiB − (k + 1) × 256 KiB
-into its range, so step 0 reads the last 128 rows (896–1,023): the attention consumes key blocks from the last to the
-first. The remote address is where this user's layer-l K (or V) range starts in the pool plus that offset; the local
-address is where the same range starts in the GPU buffer plus the same offset; the length is 262,144 bytes. The reads
-go round-robin over the 4 QPs, K0 → QP 0, V0 → QP 1, K1 → QP 2, V1 → QP 3, K2 → QP 0 and so on, so QP 0 gets K0, K2,
-K4 and K6, QP 1 V0, V2, V4 and V6, QP 2 K1, K3, K5 and K7, and QP 3 V1, V3, V5 and V7. rdma-core writes each into the
-next free slot of its QP's ring: a control segment (opcode RDMA READ, the WQE's index, the QP number, signaled), a
+into its block, so step 0 reads the last 128 tokens (896–1,023): the attention consumes key blocks from the last to
+the first. The remote address is where this user's layer-l K (or V) block starts in the pool plus that offset; the
+local address is where the same block starts in the GPU buffer plus the same offset; the length is 262,144 bytes. The
+reads go round-robin over the 4 QPs, K0 → QP 0, V0 → QP 1, K1 → QP 2, V1 → QP 3, K2 → QP 0 and so on, so QP 0 gets K0,
+K2, K4 and K6, QP 1 V0, V2, V4 and V6, QP 2 K1, K3, K5 and K7, and QP 3 V1, V3, V5 and V7. rdma-core writes each into
+the next free slot of its QP's ring: a control segment (opcode RDMA READ, the WQE's index, the QP number, signaled), a
 remote-address segment (address and `rkey`) and a data segment (length, `lkey`, GPU address), 16 bytes each, 48 of the
 slot's 64. The `wr_id` (layer << 32 | step) stays on the host: rdma-core keeps it next to the slot and hands it back
 with the completion (step 5). The whole request posts 128 WQEs, 32 per QP, under 1% of the 4,096 a QP may have
@@ -195,7 +245,7 @@ shows one possible order.
 ([line 284](../csrc/verbs_kv.cpp#L284)); the WQE's slot is free again. Step k of layer l is complete when both of its
 chunks are in (2 per user and step), and the layer's progress is the number of leading complete steps. After the first
 9 CQEs of the picture's order the counts of steps 0–7 are 2, 2, 2, 2, 1, 0, 0, 0: the progress is 4, and the attention
-may already use rows 512–1,023. The worker stores that count, tagged with the request's sequence number, into layer
+may already use tokens 512–1,023. The worker stores that count, tagged with the request's sequence number, into layer
 l's progress word in GPU memory, and once all 8 steps are in it stores 0x7fffffff, which means complete; §2 and §3
 explain how the attention sees the word.
 

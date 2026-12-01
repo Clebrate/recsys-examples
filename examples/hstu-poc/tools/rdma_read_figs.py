@@ -5,6 +5,7 @@ one user with 1,024 history tokens (K 2 MiB + V 2 MiB), read by CPU verbs as 16 
   rdma-read-3-execute.png  rdma-read-4-complete.png  rdma-read-5-poll.png
     tools/rdma_read_figs.py docs/figs"""
 import os
+import re
 import sys
 import textwrap
 
@@ -27,14 +28,14 @@ QP_OF = {f"{n}{k}": (2 * k + i) % 4 for k in range(8) for i, n in enumerate("KV"
 SQ = [[c for c in QP_OF if QP_OF[c] == q] for q in range(4)]      # QP 0: K0 K2 K4 K6, QP 1: V0 V2 V4 V6, ...
 ORDER = ["V0", "K0", "V1", "K1", "K2", "V2", "V3", "K3", "V4", "K4", "K5", "V5", "V6", "K6", "K7", "V7"]
 # one possible completion order: each QP's CQEs in its posting order, the 4 QPs mixed
-STEPS_LR = [str(k) for k in range(7, -1, -1)]                      # rows 0..1,023 left to right = steps 7..0
+STEPS_LR = [str(k) for k in range(7, -1, -1)]                      # tokens 0..1,023 left to right = steps 7..0
 NOTES = {
     0: 'Once per process. The KV storage registers its pool (ibv_reg_mr pins it and returns the rkey); this node registers its GPU landing buffer the same way (lkey; the NIC reaches GPU memory over PCIe: GPUDirect RDMA). A queue pair (QP) = a send queue + a receive queue in host memory + connection state kept in the NIC. Type RC (reliable connected): QP i here talks only to QP i there, and the NICs resend lost packets. Each side makes 4 QPs and one CQ and moves the QPs RESET → INIT → RTR → RTS; ≤ 16 reads in flight per QP.',
-    1: "Layer l's K and V: 1,024 rows × 2 KiB = 2 MiB each. Chunk = 128 rows × 2 KiB = 256 KiB, so 8 steps; each step reads one chunk of K and one of V: 16 RDMA READs, dealt round-robin in step order over the 4 send queues (K0 → QP 0, V0 → QP 1, K1 → QP 2 …). A WQE fills 48 B of a 64 B slot: control (READ, WQE index, QP number, signaled), remote address + rkey, GPU address + lkey + length 262,144. Each ibv_post_send call writes one QP's 4 WQEs and rings its doorbell (step 2) before the next QP's.",
+    1: "Layer l's K and V blocks: 1,024 tokens × 2 KiB = 2 MiB each. Chunk = 128 tokens × 2 KiB = 256 KiB, so 8 steps; each step reads one chunk of K and one of V: 16 RDMA READs, dealt round-robin in step order over the 4 send queues (K0 → QP 0, V0 → QP 1, K1 → QP 2 …). A WQE fills 48 B of a 64 B slot: control (READ, WQE index, QP number, signaled), remote address + rkey, GPU address + lkey + length 262,144. Each ibv_post_send call writes one QP's 4 WQEs and rings its doorbell (step 2) before the next QP's.",
     2: "One ibv_post_send call per QP posts its chain of 4 WQEs: a barrier (the WQE bytes must be in memory first), the doorbell record (DBR, a word in host memory) = the new producer index (+4), then 8 bytes (the last WQE's index and the QP number) to the NIC's doorbell register, an MMIO write across PCIe. 4 QPs: 4 doorbells, 32 bytes. No BlueFlame (it copies a whole WQE into the doorbell page, only when a call posts one WQE). If the NIC misses a doorbell, it re-reads the DBR.",
     3: "This NIC DMA-reads the 16 new WQEs (1 KiB of slots) and sends one read request per WQE (address, rkey, 256 KiB). The KV storage's NIC checks the rkey and DMA-reads the chunk; its CPU does nothing. Each chunk returns as 262,144 / 4,096 = 64 packets (1,024 for the layer) with 26 B of headers each, 30 B on a read's first and last. At the 49.68 GB/s payload ceiling: 5.28 µs of link time per chunk, 84.4 µs for 4 MiB. Packets land in GPU memory over PCIe; within a QP in posting order, across QPs in no fixed order.",
     4: 'When a signaled WQE has finished, the NIC writes a 64-byte CQE into the CQ: the WQE index, the QP number, the byte count (262,144) and an owner bit, which flips each time the ring wraps; 16 CQEs = 1 KiB per layer. Within a QP the CQEs come in posting order (QP 0: K0, K2, K4, K6), so a CQE for K4 also means K0 and K2 are in GPU memory. Across the 4 QPs there is no fixed order: the CQ above shows one possible order.',
-    5: "The worker calls ibv_poll_cq for up to 64 CQEs at a time; a CQE is new when its owner bit matches the current pass over the ring. For each, ibv_poll_cq returns the wr_id saved at posting (layer << 32 | step); the worker adds 1 to got[l][k], and the WQE's slot is free again. Step k is complete when both its chunks are in. After the first 9 CQEs above, got[l] = 2 2 2 2 1 0 0 0: steps 0–3 are complete, and the attention may use rows 512–1,023. The worker publishes this progress to the GPU (§2, §3).",
+    5: "The worker calls ibv_poll_cq for up to 64 CQEs at a time; a CQE is new when its owner bit matches the current pass over the ring. For each, ibv_poll_cq returns the wr_id saved at posting (layer << 32 | step); the worker adds 1 to got[l][k], and the WQE's slot is free again. Step k is complete when both its chunks are in. After the first 9 CQEs above, got[l] = 2 2 2 2 1 0 0 0: steps 0–3 are complete, and the attention may use tokens 512–1,023. The worker publishes this progress to the GPU (§2, §3).",
 }
 QP_Y = [52.0, 47.0, 42.0, 37.0]                                    # send queue rows, bottom edges
 CQ_Y = 25.5
@@ -132,10 +133,10 @@ def base(ax, step, title, hot, sq, dbr, cq, gpu, link=True, sq_free=False):
     text(ax, 65.5, 31.2, "GPU memory", 8.0, BOX[2], True)
     text(ax, 65.5, 29.2, "landing buffer, layer l (lkey)", 6.9, INK2)
     for n, y in (("K", 21.4), ("V", 13.8)):
-        text(ax, 65.5, y + 4.6, f"{n}: 2 MiB", 7.0, INK2)
+        text(ax, 65.5, y + 4.6, f"{n} block: 2 MiB", 7.0, INK2)
         cells(ax, 65.5, y, 2.6, 3.2, 0.2, [n + s for s in STEPS_LR], gpu, "gpu" in hot, 6.0)
-    text(ax, 65.5, 10.3, "cell = chunk of 128 rows, 256 KiB,", 6.5, INK2)
-    text(ax, 65.5, 8.3, "named by its step; step 0 = rows", 6.5, INK2)
+    text(ax, 65.5, 10.3, "cell = chunk of 128 tokens, 256 KiB,", 6.5, INK2)
+    text(ax, 65.5, 8.3, "named by its step; step 0 = tokens", 6.5, INK2)
     text(ax, 65.5, 6.3, "896–1,023, read first", 6.5, INK2)
     # KV storage node: CPU, NIC, the pool with this user's slot
     box(ax, 110, 66, 37, 9, "CPU", "idle after setup", "rcpu" in hot)
@@ -147,9 +148,9 @@ def base(ax, step, title, hot, sq, dbr, cq, gpu, link=True, sq_free=False):
     text(ax, 111.5, 31.2, "Host memory: 40 GiB pool (rkey)", 8.0, BOX[2], True)
     text(ax, 111.5, 29.2, "this user's slot, layer l", 6.9, INK2)
     for n, y in (("K", 21.4), ("V", 13.8)):
-        text(ax, 111.5, y + 4.6, f"{n}: 2 MiB, one contiguous range", 7.0, INK2)
+        text(ax, 111.5, y + 4.6, f"{n} block: 2 MiB, contiguous", 7.0, INK2)
         cells(ax, 111.5, y, 3.9, 3.2, 0.3, [n + s for s in STEPS_LR], lambda c: True, "pool" in hot, 6.2)
-    text(ax, 111.5, 9.6, "read from the end: K0 = rows 896–1,023", 6.7, INK2)
+    text(ax, 111.5, 9.6, "read from the end: K0 = tokens 896–1,023", 6.7, INK2)
     text(ax, 111.5, 7.4, "chunk k starts at 2 MiB − (k + 1) × 256 KiB", 6.7, INK2)
     if link:
         ax.plot([90, 110], [47, 47], color=LINK, lw=3, zorder=1, solid_capstyle="butt")
@@ -157,7 +158,8 @@ def base(ax, step, title, hot, sq, dbr, cq, gpu, link=True, sq_free=False):
 
 
 def note(ax, par):
-    lines = textwrap.wrap(par, width=97, break_long_words=False, break_on_hyphens=False)
+    par = re.sub(r"(\d) (KiB|MiB|GiB|GB/s|µs|B\b)", lambda m: m.group(1) + "\x01" + m.group(2), par)  # keep units with numbers
+    lines = [ln.replace("\x01", " ") for ln in textwrap.wrap(par, width=97, break_long_words=False, break_on_hyphens=False)]
     assert len(lines) <= 6, lines
     rect(ax, 3, 3.5, 57, 16.6, NOTE)
     for i, ln in enumerate(lines):
