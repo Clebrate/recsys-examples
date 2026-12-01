@@ -8,6 +8,7 @@ F=docs/figs
 # fetch as sequence diagrams (the CPU verbs and raw GDAKI per-tile implementations; line numbers looked up in the POC source); the model
 python tools/fetch_diagrams.py $F
 python tools/per_tile_diagrams.py $F
+python tools/rdma_read_figs.py $F
 python tools/model_diagram.py $F
 # plain-run latency (final campaign results/p2final: host clock, isolated requests, one GPU/NIC pair): recompute, local
 # hit, basic CPU verbs and each mechanism's fastest implementations over the whole grid; every option and wait
