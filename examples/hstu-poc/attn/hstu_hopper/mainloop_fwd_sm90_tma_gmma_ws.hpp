@@ -496,7 +496,8 @@ struct CollectiveMainloopFwd {
     // consumes key blocks last-to-first): *kv_ready = number of chunks landed for this layer (every user),
     // 0x7fffffff once the layer is complete. Blocks past the history (the candidates' own rows) need no wait.
     const int kv_tile_mode = mainloop_params.kv_wait_mode & 0x7f;
-    const int kv_tile_rows = mainloop_params.kv_wait_mode >> 8;
+    const int kv_tile_rows = (mainloop_params.kv_wait_mode >> 8) & 0xffff;
+    const int kv_nqp = (mainloop_params.kv_wait_mode >> 24) & 0xf;   // mode 6: queue pairs
     const int kv_hist_len = Is_target ? seqlen_traits_k.actual_seq_len_h : seqlen_traits_k.actual_seq_len;
     // kv_got: the progress this thread last observed (with acquire + proxy fence); a tile it already covers needs
     // neither a new load nor a fence (env HPOC-side switch: kv_wait_mode bit 7 = always reload, the old behaviour)
@@ -507,6 +508,48 @@ struct CollectiveMainloopFwd {
     // mode 5 (raw GDAKI, post kernel outside the graph): the same 64-bit seq-tagged word in device memory (gpu scope)
     const uint32_t kv_want = (kv_tile_mode == 4 || kv_tile_mode == 5) ? *mainloop_params.kv_seq : 0u;
     auto tile_wait = [&](int nb) {
+      // mode 6 (raw GDAKI single stream, no publisher): the producer checks the NIC's completion entries itself.
+      // kv_ready: this layer's watch words [steps][nqp] (uint64, written by the request's post kernel, which completed
+      // before the forward's second kernel started): word = (address of a CQE's op_own byte) << 1 | the owner bit of its
+      // lap, for the last read of steps <= k on QP q (0 = none). Steps < s have landed when every QP's watched op_own
+      // byte carries that owner bit (a QP's completions arrive in order). Two round trips per check: the words of all
+      // QPs, then their op_own bytes. The first check of a work tile covers the user's whole history. Up to 4 QPs.
+      if (kv_tile_mode == 6) {
+        const int start = nb * static_cast<int>(get<1>(TileShape_MNK{}));
+        if (start < kv_hist_len) {
+          const int need = (kv_hist_len - start + kv_tile_rows - 1) / kv_tile_rows;
+          if (kv_reload || kv_got < need) {
+            const unsigned long long* wk = reinterpret_cast<const unsigned long long*>(mainloop_params.kv_ready);
+            auto steps_done = [&](int s) {
+              const unsigned long long* r = wk + (long long)(s - 1) * kv_nqp;
+              const unsigned long long a0 = r[0];
+              const unsigned long long a1 = kv_nqp > 1 ? r[1] : 0ull;
+              const unsigned long long a2 = kv_nqp > 2 ? r[2] : 0ull;
+              const unsigned long long a3 = kv_nqp > 3 ? r[3] : 0ull;
+              unsigned short o0 = 0, o1 = 0, o2 = 0, o3 = 0;
+              if (a0) asm volatile("ld.relaxed.sys.global.L1::no_allocate.b8 %0, [%1];" : "=h"(o0) : "l"(a0 >> 1));
+              if (a1) asm volatile("ld.relaxed.sys.global.L1::no_allocate.b8 %0, [%1];" : "=h"(o1) : "l"(a1 >> 1));
+              if (a2) asm volatile("ld.relaxed.sys.global.L1::no_allocate.b8 %0, [%1];" : "=h"(o2) : "l"(a2 >> 1));
+              if (a3) asm volatile("ld.relaxed.sys.global.L1::no_allocate.b8 %0, [%1];" : "=h"(o3) : "l"(a3 >> 1));
+              return (!a0 || ((o0 ^ (unsigned)a0) & 1u) == 0u) && (!a1 || ((o1 ^ (unsigned)a1) & 1u) == 0u) &&
+                     (!a2 || ((o2 ^ (unsigned)a2) & 1u) == 0u) && (!a3 || ((o3 ^ (unsigned)a3) & 1u) == 0u);
+            };
+            const int all = (kv_hist_len + kv_tile_rows - 1) / kv_tile_rows;
+            int spins = 0;
+            if (!kv_reload && kv_got == 0 && steps_done(all)) {
+              kv_got = all;   // the user's whole history has landed: no more checks in this work tile
+            } else {
+              do {
+                ++spins;
+              } while (!steps_done(need));
+              kv_got = need;
+            }
+            asm volatile("fence.acquire.sys;" ::: "memory");   // the NIC's data before the loads that follow
+            asm volatile("fence.proxy.async.global;" ::: "memory");
+            if (spins > 1) hpoc_trace_wait(mainloop_params.kv_trace);
+          }
+        }
+      }
       if (kv_tile_mode == 5) {
         const int start = nb * static_cast<int>(get<1>(TileShape_MNK{}));
         if (start < kv_hist_len) {

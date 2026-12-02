@@ -172,6 +172,10 @@ class P4:
         if self.p4 == "tile":
             # HPOC_TILE_RELOAD=1: reload the progress word before every K tile (before attn_v4: no cached progress)
             reload = 0x80 if os.environ.get("HPOC_TILE_RELOAD", "0") == "1" else 0
+            if getattr(self, "pre_launch", 0) == 3:   # raw GDAKI single stream: the attention checks the CQEs itself
+                nq = self.r.nqp()                     # kv_ready: this layer's CQE watch words [steps][nqp]
+                return hstu_fwd(*args, kv_ready=self.tickets_t.data_ptr() + 8 * l * self.tile_steps * nq,
+                                mode=6 | reload | (self.tile_rows << 8) | (nq << 24), trace=tr)
             if getattr(self, "pre_launch", 0):      # raw GDAKI v3: sequence-tagged progress in device memory
                 return hstu_fwd(*args, kv_ready=self.prog.data_ptr() + 8 * l, kv_seq=self.seq_dev.data_ptr(),
                                 mode=5 | reload | (self.tile_rows << 8), trace=tr)
@@ -526,7 +530,29 @@ class RawGdakiSource(RemoteKV):
     # per-tile v3 (HPOC_RAW_PRELAUNCH=1): the v2 post kernel is launched by the host right before the graph launch, on
     # its own stream (no graph launch before the first doorbell), and publishes sequence-tagged 64-bit progress words
     # that the graph never resets (attention wait mode 5)
+    # HPOC_RAW_PRELAUNCH=2 (single stream): the same request (posting warps + publisher warp, sequence-tagged words) as
+    # the request graph's first node, on the graph's one stream. The post kernel triggers the programmatic dependent
+    # launch on entry; the next node is a 1-thread bridge launched with programmatic stream serialization that bumps the
+    # attention's request counter and never waits, and the forward's kernels depend on the bridge only, so they run
+    # while the post kernel keeps posting and publishing. No side stream, no second graph launch. (Measured: the GPU
+    # starts the kernel after the bridge only once the post kernel has completed, so the forward waits for the transfer.)
+    # HPOC_RAW_PRELAUNCH=3 (single stream, no publisher): a short post kernel as the graph's first node posts every layer
+    # from a plan built at setup (_sf_plan: each user set's reads per QP in posting order) and rings each QP once; after
+    # capture, graph_fixup() gives the forward's first kernel a programmatic edge from it, so that kernel runs while the
+    # post kernel posts (the forward's second kernel starts once the post kernel has completed). The post kernel writes,
+    # per (layer, step, QP), the completion entry to watch, and the attention checks the NIC's completion entries itself
+    # (wait mode 6). No kernel stays resident beside the forward. Best with HPOC_RAW_GDRIDX=1 (level sfg).
     pre_launch = int(os.environ.get("HPOC_RAW_PRELAUNCH", 0))
+    assert pre_launch in (0, 1, 2, 3), "HPOC_RAW_PRELAUNCH must be 0, 1, 2 or 3"
+    # HPOC_RAW_GDRIDX=1 (pre-launch modes): the request's table index in GPU memory, stored by the host through a
+    # GDRCopy mapping, instead of pinned host memory that the post kernel reads over PCIe
+    gdr_idx = int(os.environ.get("HPOC_RAW_GDRIDX", 0))
+    # HPOC_RAW_SF_PRE=1 (HPOC_RAW_PRELAUNCH=3): the same post kernel launched on the main stream right before the request
+    # graph (a plain kernel launch from pre_replay) instead of as the graph's first node; the graph starts after it
+    # completes (stream order), with no programmatic edge
+    sf_pre = int(os.environ.get("HPOC_RAW_SF_PRE", 0))
+    # HPOC_RAW_PUB_NS=n (single stream): the publisher sleeps n ns between completion checks (0: DOCA's busy poll)
+    pub_ns = int(os.environ.get("HPOC_RAW_PUB_NS", 0))
     post_after_launch = False     # slow-producer check: launch the graph first, then post_now()
 
     """Raw GDAKI (DOCA GPUNetIO, no NCCL), 5'a like GIN: a post kernel issues every get (spread over the QPs) and
@@ -553,19 +579,43 @@ class RawGdakiSource(RemoteKV):
             if self.pre_launch:
                 if not self.zc:
                     self._zc_setup()
+                if self.pre_launch >= 2:
+                    self.zc = True    # _select stores each request's table index, which the post kernel reads
+                if self.pre_launch == 3:
+                    assert self.r.nqp() <= 4, "wait mode 6 checks at most 4 queue pairs"
+                    self._sf_plan()
+                self.var_dev = self.r.enable_gdr_index() if self.gdr_idx else 0
                 self.prog = torch.zeros(self.cfg.layers, dtype=torch.int64, device=self.dev)
                 self.pseq = int(self.seq_dev.item())
-                self.pseq_dev = self.seq_dev.clone()          # the post graph's own request counter
-                self.pstream = side_stream(self.dev)
+                self.pseq_dev = self.seq_dev.clone()          # the post kernel's own request counter
+                if self.pre_launch == 1:
+                    self.pstream = side_stream(self.dev)
                 self.pgraph = None
 
     @property
     def _pre(self):
         return self.pre_launch and self.p4 == "tile"
 
+    @property
+    def _ss(self):
+        return self.pre_launch == 2 and self.p4 == "tile"
+
+    @property
+    def _sf(self):
+        return self.pre_launch == 3 and self.p4 == "tile"
+
+    def _select(self, i):
+        if getattr(self, "var_dev", 0):           # HPOC_RAW_GDRIDX: one store into GPU memory through GDRCopy
+            self.cur = i % self.variants
+            self.r.set_index(self.cur)
+            return
+        super()._select(i)
+
     def pre_replay(self, i):
         self._select(i)
-        if self._pre:
+        if self._sf and self.sf_pre:
+            self._post_plan()
+        if self._pre and self.pre_launch == 1:
             self.pseq += 1
             if not self.post_after_launch:
                 self.post_now()
@@ -584,11 +634,11 @@ class RawGdakiSource(RemoteKV):
         self.E.seq_inc(self.pseq_dev)
         self.r.post_gets_tiled(self.segs_all, self.lp, self.tickets_t, self.tile_steps, self.tile_bytes, self.tsteps,
                                var=self.var_host, var_stride=self.nseg, trace=self._tr(), version=2, prog=self.prog,
-                               seq_dev=self.pseq_dev)
+                               seq_dev=self.pseq_dev, var_ptr=self.var_dev)
 
     def capture_post(self):
         """Capture the post kernels into their own graph (call after the warm-up, before timing)."""
-        if not self._pre or self.pgraph is not None:
+        if not self._pre or self.pre_launch != 1 or self.pgraph is not None:
             return
         self.pstream.synchronize()
         g = torch.cuda.CUDAGraph()
@@ -599,10 +649,86 @@ class RawGdakiSource(RemoteKV):
         self.pstream_ptr = int(self.pstream.cuda_stream)
 
     def start(self):
+        if self._sf:
+            # the request graph's first node: posts every layer from the user set's plan (one doorbell per QP), writes the
+            # CQE watch words for the attention's own completion checks (wait mode 6) and exits; graph_fixup() gives the
+            # forward's first kernel a programmatic edge from it, so that kernel starts at the post kernel's trigger. A
+            # slow producer (check) spins inside it after the trigger. HPOC_RAW_SF_PRE: launched by pre_replay instead
+            if not self.sf_pre:
+                self._post_plan()
+            return
+        if self._ss:
+            # the request graph's first node: posts every layer and publishes the progress; it triggers the dependent
+            # launch on entry and the bridge (the attention's request counter) starts at that trigger. Measured: the
+            # kernel after the bridge starts only once the post kernel has completed (the whole transfer). A slow
+            # producer (check) spins inside it, after the trigger
+            self.r.post_gets_tiled(self.segs_all, self.lp, self.tickets_t, self.tile_steps, self.tile_bytes, self.tsteps,
+                                   var=self.var_host, var_stride=self.nseg, trace=self._tr(), version=3, prog=self.prog,
+                                   seq_dev=self.pseq_dev, slow_ns=self.slow_ns, pub_ns=self.pub_ns,
+                                   var_ptr=self.var_dev)
+            self.E.seq_inc_pdl(self.seq_dev)
+            return
         if self._pre:
             self.E.seq_inc(self.seq_dev)            # = pseq: the attention waits for this request's tag
             return
         self._gdaki_start()
+
+    def _sf_plan(self):
+        """Posting plan of each user set for the single-stream post kernel (post_plan): per QP the reads in posting
+        order (layer, step, segment; chunk (segment j, step k) of a layer goes to QP (j + k) % nqp, posted from the
+        segment's end backwards) as (remote offset, local offset, bytes), and per (layer, step, QP) the count of that QP's
+        reads in the request up to that step when the layer has one on that QP by then, else 0."""
+        nq, L, S, tb = self.r.nqp(), self.cfg.layers, self.tile_steps, self.tile_bytes
+        lp = self.layer_ptr_cpu.tolist()
+        plans, woffs = [], []
+        for tab in self.tables:
+            segs = tab.tolist()
+            reads = [[] for _ in range(nq)]
+            woff = [[[0] * nq for _ in range(S)] for _ in range(L)]
+            for l in range(L):
+                s0, n = lp[l], lp[l + 1] - lp[l]
+                first = [len(r) for r in reads]
+                for k in range(S):
+                    done = k * tb
+                    for jl in range(n):
+                        rem, loc, nb, _u = segs[s0 + jl]
+                        if nb > done:
+                            ln = min(tb, nb - done)
+                            off = nb - done - ln
+                            reads[(jl + k) % nq].append((rem + off, loc + off, ln))
+                    for q in range(nq):
+                        if len(reads[q]) > first[q]:
+                            woff[l][k][q] = len(reads[q])
+            plans.append(reads)
+            woffs.append(woff)
+        V = len(plans)
+        rmax = max(1, max(len(r) for reads in plans for r in reads))
+        desc = torch.zeros(V, nq, rmax, 3, dtype=torch.int64)
+        tot = torch.zeros(V, nq, dtype=torch.int32)
+        for v, reads in enumerate(plans):
+            for q in range(nq):
+                if reads[q]:
+                    desc[v, q, :len(reads[q])] = torch.tensor(reads[q], dtype=torch.int64)
+                tot[v, q] = len(reads[q])
+        self.sf_desc = desc.to(self.dev)
+        self.sf_woff = torch.tensor(woffs, dtype=torch.int32).view(V, L * S * nq).to(self.dev)
+        self.sf_tot = tot.to(self.dev)
+
+    def _post_plan(self):
+        self.r.post_plan(self.sf_desc, self.sf_woff, self.sf_tot, self.tickets_t, var=self.var_host,
+                         var_ptr=self.var_dev, trace=self._tr(), slow_ns=self.slow_ns)
+
+    @property
+    def keep_graph(self):
+        """The request graph needs graph_fixup() between capture and instantiation (CUDAGraph(keep_graph=True))."""
+        return self._sf and not self.sf_pre
+
+    def graph_fixup(self, g):
+        """Single stream, no publisher: after capture, the post kernel's edge to the forward's first kernel becomes a
+        programmatic edge, then the graph is instantiated."""
+        n = self.E.graph_programmatic_after_post(g.raw_cuda_graph())
+        assert n == 1, f"expected one edge after the post kernel, changed {n}"
+        g.instantiate()
 
     def _poll(self):
         if self.p4 != "tile":   # tile: the post kernel itself publishes the progress

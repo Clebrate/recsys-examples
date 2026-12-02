@@ -3,6 +3,7 @@
 #include <torch/extension.h>
 
 #include <optional>
+#include <vector>
 
 #include "gin_kv.h"
 #include "kvutil.h"
@@ -263,7 +264,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
            [](RawGdaki& r, torch::Tensor segs, torch::Tensor layer_ptr, torch::Tensor tickets, int max_steps,
               int64_t tile_bytes, torch::Tensor tsteps, std::optional<torch::Tensor> var, int64_t var_stride,
               std::optional<torch::Tensor> trace, int version, std::optional<torch::Tensor> prog, int64_t seq,
-              std::optional<torch::Tensor> seq_dev) {
+              std::optional<torch::Tensor> seq_dev, int64_t slow_ns, int pub_ns, int64_t var_ptr) {
              need_cuda(segs, "segs");
              need_cuda(layer_ptr, "layer_ptr");
              need_cuda(tickets, "tickets");
@@ -271,16 +272,91 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
              const int64_t nl = layer_ptr.numel() - 1;
              TORCH_CHECK(tickets.numel() >= (int64_t)r.nqp() * nl * max_steps, "tickets too small");
              TORCH_CHECK(max_steps >= 1 && tile_bytes > 0, "bad tiled arguments");
+             // var_ptr: a device address of the table index (enable_gdr_index) instead of a pinned host word
+             const int* vp = var_ptr ? (const int*)var_ptr : host_index_ptr(var);
              r.post_gets_tiled((const Seg*)segs.data_ptr(), layer_ptr.data_ptr<int>(), (int)nl, (uint64_t*)tickets.data_ptr(),
-                               max_steps, tile_bytes, (int*)tsteps.data_ptr(), cur(), host_index_ptr(var), var_stride,
+                               max_steps, tile_bytes, (int*)tsteps.data_ptr(), cur(), vp, var_stride,
                                ptr_or_null<unsigned long long>(trace), version, ptr_or_null<uint64_t>(prog), (uint64_t)seq,
-                               ptr_or_null<uint32_t>(seq_dev));
+                               ptr_or_null<uint32_t>(seq_dev), slow_ns, pub_ns);
            },
            py::arg("segs"), py::arg("layer_ptr"), py::arg("tickets"), py::arg("max_steps"), py::arg("tile_bytes"),
            py::arg("tsteps"), py::arg("var") = py::none(), py::arg("var_stride") = 0, py::arg("trace") = py::none(),
-           py::arg("version") = 1, py::arg("prog") = py::none(), py::arg("seq") = 0, py::arg("seq_dev") = py::none())
+           py::arg("version") = 1, py::arg("prog") = py::none(), py::arg("seq") = 0, py::arg("seq_dev") = py::none(),
+           py::arg("slow_ns") = 0, py::arg("pub_ns") = 0, py::arg("var_ptr") = 0)
+      .def("post_plan",
+           [](RawGdaki& r, torch::Tensor desc, torch::Tensor woff, torch::Tensor tot, torch::Tensor watch,
+              std::optional<torch::Tensor> var, int64_t var_ptr, std::optional<torch::Tensor> trace, int64_t slow_ns) {
+             need_cuda(desc, "desc");
+             need_cuda(woff, "woff");
+             need_cuda(tot, "tot");
+             need_cuda(watch, "watch");
+             TORCH_CHECK(desc.dim() == 4 && desc.size(1) == r.nqp() && desc.size(3) == 3 &&
+                         desc.scalar_type() == torch::kInt64 && desc.is_contiguous(), "desc: int64 [sets][nqp][rmax][3]");
+             TORCH_CHECK(woff.dim() == 2 && woff.size(0) == desc.size(0) && woff.scalar_type() == torch::kInt32 &&
+                         woff.is_contiguous(), "woff: int32 [sets][nwords]");
+             TORCH_CHECK(tot.dim() == 2 && tot.size(0) == desc.size(0) && tot.size(1) == r.nqp() &&
+                         tot.scalar_type() == torch::kInt32, "tot: int32 [sets][nqp]");
+             TORCH_CHECK(watch.numel() >= woff.size(1) && watch.scalar_type() == torch::kInt64, "watch: int64 [nwords]");
+             const int* vp = var_ptr ? (const int*)var_ptr : host_index_ptr(var);
+             r.post_plan((const int64_t*)desc.data_ptr(), (int)desc.size(2), woff.data_ptr<int>(), (int)woff.size(1),
+                         tot.data_ptr<int>(), (uint64_t*)watch.data_ptr(), vp, ptr_or_null<unsigned long long>(trace),
+                         slow_ns, cur());
+           },
+           py::arg("desc"), py::arg("woff"), py::arg("tot"), py::arg("watch"), py::arg("var") = py::none(),
+           py::arg("var_ptr") = 0, py::arg("trace") = py::none(), py::arg("slow_ns") = 0)
+      .def("enable_gdr_index", &RawGdaki::enable_gdr_index)
+      .def("set_index", &RawGdaki::set_index)
       .def("destroy", &RawGdaki::destroy);
   m.def("seq_inc", [](torch::Tensor seq) { seq_inc_gpu((uint32_t*)seq.data_ptr(), cur()); });
+  // raw GDAKI single stream (HPOC_RAW_PRELAUNCH=3), after capture and before instantiation (CUDAGraph(keep_graph=True)):
+  // the edge from the post kernel to the kernel after it becomes a programmatic edge (from the post kernel's
+  // programmatic port), so that kernel may start once the post kernel triggers (on entry). Setting the edge during the
+  // capture instead makes PyTorch's own capture queries fail (cudaErrorLossyQuery). Returns the number of edges changed.
+  m.def("graph_programmatic_after_post", [](int64_t graph_ptr) {
+    const cudaGraph_t g = (cudaGraph_t)graph_ptr;
+    const void* target = raw_post_plan_kernel_ptr();
+    auto ok = [](cudaError_t e, const char* what) {
+      TORCH_CHECK(e == cudaSuccess, "graph_programmatic_after_post: ", what, ": ", cudaGetErrorString(e));
+    };
+    size_t n = 0;
+    ok(cudaGraphGetNodes(g, nullptr, &n), "cudaGraphGetNodes");
+    std::vector<cudaGraphNode_t> nodes(n);
+    ok(cudaGraphGetNodes(g, nodes.data(), &n), "cudaGraphGetNodes");
+    int changed = 0;
+    for (cudaGraphNode_t node : nodes) {
+      cudaGraphNodeType ty;
+      if (cudaGraphNodeGetType(node, &ty) != cudaSuccess || ty != cudaGraphNodeTypeKernel) continue;
+      cudaKernelNodeParams p{};
+      if (cudaGraphKernelNodeGetParams(node, &p) != cudaSuccess) {   // e.g. driver-API kernels: not ours
+        cudaGetLastError();
+        continue;
+      }
+      if (p.func != target) continue;
+      size_t m = 0;
+      ok(cudaGraphNodeGetDependentNodes(node, nullptr, nullptr, &m), "cudaGraphNodeGetDependentNodes");
+      std::vector<cudaGraphNode_t> outs(m);
+      std::vector<cudaGraphEdgeData> eds(m);
+      ok(cudaGraphNodeGetDependentNodes(node, outs.data(), eds.data(), &m), "cudaGraphNodeGetDependentNodes");
+      for (size_t k = 0; k < m; ++k) {
+        cudaGraphNodeType t2;
+        ok(cudaGraphNodeGetType(outs[k], &t2), "cudaGraphNodeGetType");
+        TORCH_CHECK(t2 == cudaGraphNodeTypeKernel, "graph_programmatic_after_post: the node after the post kernel is "
+                    "not a kernel (type ", (int)t2, ")");
+        ok(cudaGraphRemoveDependencies(g, &node, &outs[k], &eds[k], 1), "cudaGraphRemoveDependencies");
+        cudaGraphEdgeData d = {};
+        d.type = cudaGraphDependencyTypeProgrammatic;
+        d.from_port = cudaGraphKernelNodePortProgrammatic;
+        ok(cudaGraphAddDependencies(g, &node, &outs[k], &d, 1), "cudaGraphAddDependencies");
+        ++changed;
+      }
+    }
+    return changed;
+  });
+  // the same increment launched with programmatic stream serialization (raw GDAKI single stream: the bridge)
+  m.def("seq_inc_pdl", [](torch::Tensor seq) {
+    const cudaError_t e = seq_inc_pdl_gpu((uint32_t*)seq.data_ptr(), cur());
+    TORCH_CHECK(e == cudaSuccess, "seq_inc_pdl: ", cudaGetErrorString(e));
+  });
   m.def("trace_words", []() { return trace_words(); });
   // launch an instantiated CUDA graph (torch.cuda.CUDAGraph.raw_cuda_graph_exec()) on a stream, without Python's stream
   // context (raw GDAKI v3: the post graph right before the request graph)

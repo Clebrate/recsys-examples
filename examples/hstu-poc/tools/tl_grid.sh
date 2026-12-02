@@ -16,8 +16,10 @@ cd "$POC"
 # attention sources unchanged since 1196d77 and the extension with GDRCopy progress words (levels t4, t4s). Earlier
 # campaigns ran ext_v18 / attn_v6 (results/p2f, tl7) and ext_v19 / attn_v7 (results/p2g, tl8; 9ecd29f). A build directory rebuilds in place when its sources
 # change: a new source state gets a new directory
-export HPOC_BUILD_DIR=${HPOC_BUILD_DIR:-$POC/build/ext_v20}
-AB=${HPOC_ATTN_BUILD_DIR:-$POC/build/attn_v6}
+# ext_v26 / attn_v9 (default since the raw GDAKI single-stream levels ss, sf, sfg, sk: post_plan kernel, attention wait
+# mode 6); the final campaign builds ext_v20 / attn_v6 stay as they are (pass HPOC_BUILD_DIR / HPOC_ATTN_BUILD_DIR)
+export HPOC_BUILD_DIR=${HPOC_BUILD_DIR:-$POC/build/ext_v26}
+AB=${HPOC_ATTN_BUILD_DIR:-$POC/build/attn_v9}
 CELLS=${TL_CELLS:-"--configs S,M,L --L 512,1024,4096,16384 --B 1,8"}
 COMMON="--C 256 --isolated --clock host --budget-s 1.0 --min-iters 30 --max-iters 300 --timeline ${TL_N:-20}"
 POOL="--pool-gb 40 --local-gb 40"
@@ -42,6 +44,12 @@ for m in $MODES; do
     g4s) O="--tuned"; X=(-e HPOC_GDR=2 -e HPOC_RAW_POST=2) ;;   # the GPU-memory word (system scope) without split posting
     t4sr) O="--tuned"; X=(-e HPOC_SPLIT_POST=1 -e HPOC_GDR=2 -e HPOC_RAW_POST=2 -e HPOC_TILE_RELOAD=1) ;;   # t4s, progress reloaded at every tile
     pl) O="--tuned"; X=(-e HPOC_RAW_POST=2 -e HPOC_RAW_PRELAUNCH=1) ;;   # raw GDAKI v3: post kernel before the graph
+    ss) O="--tuned"; X=(-e HPOC_RAW_POST=2 -e HPOC_RAW_PRELAUNCH=2) ;;   # raw GDAKI single stream: post kernel + PDL bridge
+    ssg) O="--tuned"; X=(-e HPOC_RAW_POST=2 -e HPOC_RAW_PRELAUNCH=2 -e HPOC_RAW_GDRIDX=1) ;;   # ss + table index via GDRCopy
+    plg) O="--tuned"; X=(-e HPOC_RAW_POST=2 -e HPOC_RAW_PRELAUNCH=1 -e HPOC_RAW_GDRIDX=1) ;;   # pl + table index via GDRCopy
+    sf) O="--tuned"; X=(-e HPOC_RAW_POST=2 -e HPOC_RAW_PRELAUNCH=3) ;;   # single stream, no publisher: the attention checks the CQEs (mode 6)
+    sfg) O="--tuned"; X=(-e HPOC_RAW_POST=2 -e HPOC_RAW_PRELAUNCH=3 -e HPOC_RAW_GDRIDX=1) ;;   # sf + table index via GDRCopy
+    sk) O="--tuned"; X=(-e HPOC_RAW_POST=2 -e HPOC_RAW_PRELAUNCH=3 -e HPOC_RAW_GDRIDX=1 -e HPOC_RAW_SF_PRE=1) ;;   # sfg, post kernel launched before the graph (same stream)
     *) O="" ;; esac
   run $S -j $J -n 1 -e NCCL_RMA_DISABLE=1 -e OMP_NUM_THREADS=16 -e HPOC_ATTN_BUILD_DIR=$AB "${E[@]}" "${X[@]}" -- python bench/p2.py $TR \
       --label $m --modes $m --p4 $V $O $CELLS $COMMON $POOL --out $R/$m --tag tl

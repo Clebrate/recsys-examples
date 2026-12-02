@@ -2,8 +2,12 @@
 // high-level DOCA GPUNetIO API, RTR/RTS through doca_verbs); device code calls doca_gpu_dev_verbs_get/wait.
 #include "raw_gdaki.h"
 
+#include <cuda.h>
+#include <gdrapi.h>
+#include <immintrin.h>
 #include <infiniband/verbs.h>
 
+#include <algorithm>
 #include <cstring>
 #include <sstream>
 #include <stdexcept>
@@ -47,6 +51,14 @@ struct RawImpl {
   doca_gpu_dev_verbs_qp** d_qps = nullptr;
   uint64_t raddr = 0;
   uint32_t rkey = 0;
+  // enable_gdr_index(): the request's table index in GPU memory, stored by the host through a GDRCopy mapping, so the
+  // post kernel reads it locally instead of over PCIe from pinned host memory
+  gdr_t gdr = nullptr;
+  gdr_mh_t gdr_mh{};
+  void* gdr_raw = nullptr;
+  void* gdr_map = nullptr;
+  volatile int* idx_host = nullptr;   // CPU view (write only)
+  int* idx_dev = nullptr;             // device address
 };
 
 __device__ __forceinline__ uint64_t gtime() {
@@ -251,6 +263,18 @@ __device__ __forceinline__ void raw_publish(int* tsteps, unsigned long long* pro
     asm volatile("st.release.gpu.global.s32 [%0], %1;" ::"l"(tsteps + l), "r"(v) : "memory");
 }
 
+// wait for the completion of WQE `ticket` on qp: DOCA's blocking poll, or (pub_ns > 0) DOCA's single non-blocking
+// check of that CQE with a __nanosleep(pub_ns) between checks (fewer polls while the forward runs beside it)
+__device__ __forceinline__ void raw_wait_ticket(doca_gpu_dev_verbs_qp* qp, doca_gpu_dev_verbs_ticket_t ticket,
+                                                int pub_ns) {
+  if (pub_ns <= 0) {
+    doca_gpu_dev_verbs_wait<RAW_EXCL>(qp, ticket);
+    return;
+  }
+  while (doca_gpu_dev_verbs_poll_one_cq_at<RAW_EXCL, DOCA_GPUNETIO_VERBS_QP_SQ>(qp, ticket) == EBUSY)
+    __nanosleep(pub_ns);
+}
+
 // One tiled request, v2 (see raw_post_tiled2_kernel): warps 0..nqp-1 post, warp nqp publishes. s_posted: shared,
 // zeroed by the caller before a __syncthreads.
 __device__ __forceinline__ void raw_tiled_request(doca_gpu_dev_verbs_qp** qps, int nqp, const Seg* segs, const int* lp,
@@ -258,7 +282,7 @@ __device__ __forceinline__ void raw_tiled_request(doca_gpu_dev_verbs_qp** qps, i
                                                   uint32_t rkey_be, uint64_t lbase, uint32_t lkey_be,
                                                   unsigned long long* tickets, int* s_posted, int* tsteps,
                                                   unsigned long long* prog, unsigned long long seq,
-                                                  unsigned long long* tr) {
+                                                  unsigned long long* tr, int pub_ns = 0) {
   const int w = threadIdx.x / 32, lane = threadIdx.x % 32;
   if (w < nqp) {
     doca_gpu_dev_verbs_qp* qp = qps[w];
@@ -342,7 +366,7 @@ __device__ __forceinline__ void raw_tiled_request(doca_gpu_dev_verbs_qp** qps, i
         const unsigned long long t = tickets[((long long)l * max_steps + k) * nqp + q];
         if (t) {
           any = true;
-          doca_gpu_dev_verbs_wait<RAW_EXCL>(qps[q], (doca_gpu_dev_verbs_ticket_t)(t - 1));
+          raw_wait_ticket(qps[q], (doca_gpu_dev_verbs_ticket_t)(t - 1), pub_ns);
         }
       }
       if (!any) break;
@@ -376,6 +400,136 @@ __global__ void raw_post_tiled2_kernel(doca_gpu_dev_verbs_qp** qps, int nqp, con
   raw_tiled_request(qps, nqp, segs + s_off, lp, n_layers, max_steps, tb, rbase, rkey_be, lbase, lkey_be, tickets,
                     s_posted, tsteps, prog, s_seq, tr);
 }
+
+// Per-tile waits, single stream (HPOC_RAW_PRELAUNCH=2): the v2 request (posting warps + publisher warp) as the first
+// node of the request graph. Thread 0 triggers the programmatic dependent launch on entry, so the next kernel in the
+// stream, a 1-thread bridge launched with programmatic stream serialization (seq_inc_pdl), can start at once; the
+// forward's kernels depend on the bridge only (captured graph: post -programmatic-> bridge -> embedding -> ...).
+// Measured on H100 (CUDA 13.3): the embedding still starts only once this kernel has completed (a kernel does not
+// overlap the kernel two launches back), so the forward waits for the whole transfer; see version 4 for the form that
+// keeps the forward running. It bumps its own request counter (seq_ctr; no seq_inc node in
+// front of it) and tags the progress words with it. slow_ns > 0 (slow-producer check): thread 0 spins after the trigger,
+// before anything is posted, so the forward runs ahead and its attention has to wait.
+__global__ void raw_post_tiled3_kernel(doca_gpu_dev_verbs_qp** qps, int nqp, const Seg* segs, const int* lp,
+                                       int n_layers, int max_steps, long long tb, uint64_t rbase, uint32_t rkey_be,
+                                       uint64_t lbase, uint32_t lkey_be, unsigned long long* tickets,
+                                       const volatile int* var, long long var_stride, unsigned long long* tr,
+                                       unsigned long long* prog, uint32_t* seq_ctr, long long slow_ns, int pub_ns) {
+  if (threadIdx.x == 0) asm volatile("griddepcontrol.launch_dependents;" ::: "memory");
+  __shared__ long long s_off;
+  __shared__ unsigned long long s_seq;
+  __shared__ int s_posted[64];
+  if (tr && threadIdx.x == 0) tr[1] = gtime();
+  if (threadIdx.x < 64) s_posted[threadIdx.x] = 0;
+  if (threadIdx.x == 0) {
+    if (slow_ns > 0) {
+      const uint64_t t0 = gtime();
+      while (gtime() - t0 < (uint64_t)slow_ns) {
+      }
+    }
+    s_off = var ? (long long)(*var) * var_stride : 0;
+    const uint32_t s = *seq_ctr + 1u;   // one post kernel per request, requests in stream order
+    *seq_ctr = s;
+    s_seq = s;
+  }
+  __syncthreads();
+  raw_tiled_request(qps, nqp, segs + s_off, lp, n_layers, max_steps, tb, rbase, rkey_be, lbase, lkey_be, tickets,
+                    s_posted, nullptr, prog, s_seq, tr, pub_ns);
+}
+
+// Per-tile waits, single stream, with a posting plan (HPOC_RAW_PRELAUNCH=3, the post kernel of the level): the plan of
+// each user set is built at setup (RawGdakiSource._sf_plan): per QP the reads in posting order (layer, step, segment)
+// as {remote offset, local offset, bytes}, and per (layer, step, QP) the count c of that QP's reads in the request up to
+// that step (0 = none of that layer yet). The kernel's only dependent loads are the user-set index, the plan and the
+// QP's next WQE index (EXCLUSIVE: this kernel is the QP's only poster, so it reads sq_rsvd_index itself and stores the new
+// one, as reserve_wq_slots would). Warps = nqp x wpq: warp (q = w % nqp, ww = w / nqp) writes reads ww*32+lane, ... of QP
+// q; after a barrier (a warp barrier when wpq = 1), warp (q, 0) rings QP q once with a GPU-scope release (every warp's
+// WQEs before the doorbell). Then
+// the CQE watch words: watch[(l * max_steps + k) * nqp + q] = (op_own address of the CQE of WQE base_q + c - 1) << 1 |
+// the owner bit of its lap; 0 when c = 0 (wait mode 6). Thread 0 triggers the programmatic dependent launch on entry
+// (the forward's first kernel runs beside this kernel; its second kernel starts once this kernel has completed).
+// Trace: tr[TRACE_DB + q] = QP q rung, tr[TRACE_DB + 16 + q] = watch words written.
+__global__ void raw_post_plan_kernel(doca_gpu_dev_verbs_qp** qps, int nqp, const long long* desc, int rmax,
+                                     const int* woff, int nwords, const int* tot, uint64_t rbase, uint32_t rkey_be,
+                                     uint64_t lbase, uint32_t lkey_be, unsigned long long* watch,
+                                     const volatile int* var, unsigned long long* tr, long long slow_ns, int wpq) {
+  if (threadIdx.x == 0) asm volatile("griddepcontrol.launch_dependents;" ::: "memory");
+  __shared__ int s_v;
+  if (threadIdx.x == 0) {
+    if (tr) {
+      tr[0] = 0;   // no publisher events
+      tr[1] = gtime();
+    }
+    if (slow_ns > 0) {   // slow-producer check: nothing is posted before slow_ns
+      const uint64_t t0 = gtime();
+      while (gtime() - t0 < (uint64_t)slow_ns) {
+      }
+    }
+    s_v = var ? *var : 0;   // one read of the user set (pinned host memory: one PCIe read, not one per thread)
+  }
+  const int w = threadIdx.x / 32, lane = threadIdx.x % 32;
+  const int q = w % nqp, ww = w / nqp;
+  doca_gpu_dev_verbs_qp* qp = qps[q];
+  const unsigned long long base = *(volatile unsigned long long*)&qp->sq_rsvd_index;   // before the barrier: overlaps
+  __syncthreads();
+  const int v = s_v;
+  const int n = tot[v * nqp + q];
+  const long long* d = desc + (long long)(v * nqp + q) * rmax * 3;
+  const enum doca_gpu_dev_verbs_wqe_ctrl_flags flags =
+      doca_gpu_dev_verbs_get_ctrl_flags<DOCA_GPUNETIO_VERBS_QP_SQ>(qp, DOCA_GPUNETIO_VERBS_GPU_CODE_OPT_DEFAULT);
+  for (int r = ww * 32 + lane; r < n; r += 32 * wpq) {
+    const long long ro = d[3 * r], lo = d[3 * r + 1], ln = d[3 * r + 2];
+    const unsigned long long idx = base + (unsigned long long)r;
+    struct doca_gpu_dev_verbs_wqe* wqe = doca_gpu_dev_verbs_get_wqe_ptr(qp, idx);
+    doca_gpu_dev_verbs_wqe_prepare_read(qp, wqe, idx, flags, rbase + (uint64_t)ro, rkey_be, lbase + (uint64_t)lo, lkey_be,
+                                        (size_t)ln);
+  }
+  if (wpq > 1)
+    __syncthreads();   // every warp's WQEs of every QP are written
+  else
+    __syncwarp();      // one warp per QP: its own WQEs
+  if (ww == 0 && lane == 0 && n > 0) {
+    qp->sq_rsvd_index = base + (unsigned long long)n;
+    doca_gpu_dev_verbs_mark_wqes_ready<RAW_EXCL>(qp, base, base + (unsigned long long)n - 1ull);
+    doca_gpu_dev_verbs_submit<RAW_EXCL, DOCA_GPUNETIO_VERBS_SYNC_SCOPE_GPU>(qp, base + (unsigned long long)n);
+    if (tr && q < 8) tr[TRACE_DB + q] = gtime();
+  }
+  struct doca_gpu_dev_verbs_cq* cq = doca_gpu_dev_verbs_qp_get_cq_sq(qp);
+  const unsigned long long cqe_addr = (unsigned long long)cq->cqe_daddr;
+  const unsigned long long cqe_num = (unsigned long long)cq->cqe_num;
+  const unsigned long long cqe_rsvd = cq->cqe_rsvd;
+  const unsigned long long own_off = offsetof(struct doca_gpunetio_ib_mlx5_cqe64, op_own);
+  const int* wo = woff + (long long)v * nwords;
+  for (int e = ww * 32 + lane; e < nwords / nqp; e += 32 * wpq) {
+    const int c = wo[e * nqp + q];
+    unsigned long long word = 0;
+    if (c > 0) {
+      const unsigned long long ci = base + (unsigned long long)c - 1ull + cqe_rsvd;
+      word = ((cqe_addr + (ci & (cqe_num - 1ull)) * 64ull + own_off) << 1) | ((ci & cqe_num) ? 1ull : 0ull);
+    }
+    watch[(long long)e * nqp + q] = word;
+  }
+  if (tr && ww == 0 && lane == 0 && q < 8) tr[TRACE_DB + 16 + q] = gtime();
+}
+
+const void* raw_post_plan_kernel_ptr() { return (const void*)raw_post_plan_kernel; }
+
+void RawGdaki::post_plan(const int64_t* desc, int rmax, const int* woff, int nwords, const int* tot, uint64_t* watch,
+                         const int* var, unsigned long long* trace, int64_t slow_ns, cudaStream_t s) {
+  const int nq = (int)p_->qps.size();
+  static int max_threads = 0;   // the kernel's own limit (registers), queried once
+  if (!max_threads) {
+    cudaFuncAttributes fa{};
+    CUDA_OK2(cudaFuncGetAttributes(&fa, (const void*)raw_post_plan_kernel));
+    max_threads = fa.maxThreadsPerBlock;
+  }
+  const int wpq = std::max(1, std::min((rmax + 31) / 32, max_threads / (32 * nq)));   // warps per QP
+  raw_post_plan_kernel<<<1, 32 * nq * wpq, 0, s>>>(p_->d_qps, nq, (const long long*)desc, rmax, woff, nwords, tot,
+                                                   p_->raddr, htobe32(p_->rkey), (uint64_t)p_->buf, htobe32(p_->mr->lkey),
+                                                   (unsigned long long*)watch, var, trace, (long long)slow_ns, wpq);
+  CUDA_OK2(cudaGetLastError());
+}
+
 
 RawGdaki::RawGdaki(const std::string& dev, int64_t bytes, int nqp, int sq_depth) : p_(new RawImpl) {
   int n = 0;
@@ -521,8 +675,18 @@ void RawGdaki::poll(const uint64_t* tickets, int n_layers, const uint32_t* seq, 
 void RawGdaki::post_gets_tiled(const Seg* segs, const int* layer_ptr, int n_layers, uint64_t* tickets, int max_steps,
                                int64_t tile_bytes, int* tsteps, cudaStream_t s, const int* var, int64_t var_stride,
                                unsigned long long* trace, int version, uint64_t* prog, uint64_t seq,
-                               const uint32_t* seq_ptr) {
+                               uint32_t* seq_ptr, int64_t slow_ns, int pub_ns) {
   const int nq = (int)p_->qps.size();
+  if (version == 3) {   // single stream: PDL trigger on entry, own request counter (seq_ptr), sequence-tagged progress
+    if (!prog || !seq_ptr) throw std::runtime_error("raw gdaki: post kernel v3 needs prog and its request counter");
+    raw_post_tiled3_kernel<<<1, 32 * (nq + 1), 0, s>>>(p_->d_qps, nq, segs, layer_ptr, n_layers, max_steps,
+                                                       (long long)tile_bytes, p_->raddr, htobe32(p_->rkey),
+                                                       (uint64_t)p_->buf, htobe32(p_->mr->lkey),
+                                                       (unsigned long long*)tickets, var, (long long)var_stride, trace,
+                                                       (unsigned long long*)prog, seq_ptr, (long long)slow_ns, pub_ns);
+    CUDA_OK2(cudaGetLastError());
+    return;
+  }
   if (version == 2) {   // + one publisher warp; prog: sequence-tagged progress instead of tsteps
     raw_post_tiled2_kernel<<<1, 32 * (nq + 1), 0, s>>>(p_->d_qps, nq, segs, layer_ptr, n_layers, max_steps,
                                                        (long long)tile_bytes, p_->raddr, htobe32(p_->rkey),
@@ -540,9 +704,70 @@ void RawGdaki::post_gets_tiled(const Seg* segs, const int* layer_ptr, int n_laye
   CUDA_OK2(cudaGetLastError());
 }
 
+int64_t RawGdaki::enable_gdr_index() {
+  if (p_->idx_dev) return (int64_t)p_->idx_dev;
+  gdr_t g = gdr_open();
+  if (!g) throw std::runtime_error("raw gdaki: gdr_open failed (GDRCopy: is /dev/gdrdrv visible?)");
+  const size_t page = 1 << 16;   // gdr_map needs a 64 KiB-aligned start; pin a 64 KiB multiple
+  void* raw = nullptr;
+  void* map = nullptr;
+  bool pinned = false;
+  gdr_mh_t mh{};
+  auto fail = [&](const char* what) {
+    if (map) gdr_unmap(g, mh, map, page);
+    if (pinned) gdr_unpin_buffer(g, mh);
+    gdr_close(g);
+    if (raw) cudaFree(raw);
+    throw std::runtime_error(std::string("raw gdaki: ") + what);
+  };
+  if (cudaMalloc(&raw, 2 * page) != cudaSuccess) fail("cudaMalloc of the index page failed");
+  const CUdeviceptr d = ((CUdeviceptr)raw + page - 1) & ~(CUdeviceptr)(page - 1);
+  unsigned one = 1;   // CUDA memory operations on the page synchronize with BAR1 accesses (GPUDirect RDMA guide)
+  if (cuPointerSetAttribute(&one, CU_POINTER_ATTRIBUTE_SYNC_MEMOPS, d) != CUDA_SUCCESS)
+    fail("cuPointerSetAttribute(SYNC_MEMOPS) failed");
+  // zeroed on a private stream: a device-wide sync would also wait for kernels still running on other streams
+  cudaStream_t zs = nullptr;
+  const bool zeroed = cudaStreamCreateWithFlags(&zs, cudaStreamNonBlocking) == cudaSuccess &&
+                      cudaMemsetAsync((void*)d, 0, page, zs) == cudaSuccess && cudaStreamSynchronize(zs) == cudaSuccess;
+  if (zs) cudaStreamDestroy(zs);
+  if (!zeroed) fail("zeroing the index page failed");
+  if (gdr_pin_buffer(g, d, page, 0, 0, &mh) != 0) fail("gdr_pin_buffer failed");
+  pinned = true;
+  if (gdr_map(g, mh, &map, page) != 0) {
+    map = nullptr;
+    fail("gdr_map failed");
+  }
+  gdr_info_t info{};
+  if (gdr_get_info(g, mh, &info) != 0) fail("gdr_get_info failed");
+  p_->gdr = g;
+  p_->gdr_mh = mh;
+  p_->gdr_raw = raw;
+  p_->gdr_map = map;
+  p_->idx_dev = (int*)d;
+  p_->idx_host = (volatile int*)((char*)map + (d - info.va));
+  return (int64_t)p_->idx_dev;
+}
+
+void RawGdaki::set_index(int v) {
+  if (!p_->idx_host) throw std::runtime_error("raw gdaki: set_index() before enable_gdr_index()");
+  *p_->idx_host = v;   // write-combined store through BAR1; the fence pushes it out before the graph launch
+  _mm_sfence();
+}
+
 void RawGdaki::destroy() {
   if (!p_->ctx) return;
   cudaDeviceSynchronize();
+  if (p_->gdr) {
+    gdr_unmap(p_->gdr, p_->gdr_mh, p_->gdr_map, 1 << 16);
+    gdr_unpin_buffer(p_->gdr, p_->gdr_mh);
+    gdr_close(p_->gdr);
+    p_->gdr = nullptr;
+    p_->gdr_map = nullptr;
+    p_->idx_host = nullptr;
+    if (p_->gdr_raw) cudaFree(p_->gdr_raw);
+    p_->gdr_raw = nullptr;
+    p_->idx_dev = nullptr;
+  }
   for (auto* q : p_->qps) doca_gpu_verbs_destroy_qp_hl(q);
   p_->qps.clear();
   if (p_->ah) doca_verbs_ah_attr_destroy(p_->ah);

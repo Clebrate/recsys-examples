@@ -4,15 +4,17 @@
 # (ext_v20 / attn_v6). Posting is delayed by 2 ms and the KV rows are zeroed before each request: every variant must
 # give the output of the wait kernel without delay bit for bit; 'nowait' (no wait at all) must differ.
 # (logs/p4f_check.log: the same check of the previous campaign's implementations, builds ext_v18 / attn_v6.)
-#   tools/p4f_check.sh JOB > logs/p4f_check_final.log        (P4F_CELLS overrides the cells: config:B:L ...)
+#   tools/p4f_check.sh JOB > logs/p4f_check_final.log        (P4F_CELLS overrides the cells: config:B:L ...;
+#   P4F_RUNS="raw.ss raw.pl" runs only those levels)
 set -u
 J=$1
 D=/lustre/fsw/coreai_devtech_all/junyiq
 POC=$D/hstu-kv-rdma/repos/recsys-examples/examples/hstu-poc
 S=$POC/scripts/srun2.sh
 cd "$POC"
-export HPOC_BUILD_DIR=${HPOC_BUILD_DIR:-$POC/build/ext_v20}
-AB=${HPOC_ATTN_BUILD_DIR:-$POC/build/attn_v6}
+# ext_v26 / attn_v9 by default (single-stream levels); logs/p4f_check_final.log ran ext_v20 / attn_v6
+export HPOC_BUILD_DIR=${HPOC_BUILD_DIR:-$POC/build/ext_v26}
+AB=${HPOC_ATTN_BUILD_DIR:-$POC/build/attn_v9}
 F='NCCL INFO|UserWarning|warn|UMEM|umem|DMABUF'
 CELLS=${P4F_CELLS:-"M:2:4096 S:1:1024 L:1:512"}
 # level name (modes of tools/p2t_grid.sh and tools/tl_grid.sh), transport, options beyond --tuned, variants
@@ -29,11 +31,18 @@ RUNS=(
   "raw.t      raw   -                                                  5a,fused,tile,nowait"
   "raw.t2     raw   HPOC_RAW_POST=2                                    5a,tile"
   "raw.pl     raw   HPOC_RAW_POST=2,HPOC_RAW_PRELAUNCH=1               5a,tile"
+  "raw.ss     raw   HPOC_RAW_POST=2,HPOC_RAW_PRELAUNCH=2               5a,tile,nowait"
+  "raw.ssg    raw   HPOC_RAW_POST=2,HPOC_RAW_PRELAUNCH=2,HPOC_RAW_GDRIDX=1  5a,tile"
+  "raw.plg    raw   HPOC_RAW_POST=2,HPOC_RAW_PRELAUNCH=1,HPOC_RAW_GDRIDX=1  5a,tile"
+  "raw.sf     raw   HPOC_RAW_POST=2,HPOC_RAW_PRELAUNCH=3               5a,tile,nowait"
+  "raw.sfg    raw   HPOC_RAW_POST=2,HPOC_RAW_PRELAUNCH=3,HPOC_RAW_GDRIDX=1  5a,tile"
+  "raw.sk     raw   HPOC_RAW_POST=2,HPOC_RAW_PRELAUNCH=3,HPOC_RAW_GDRIDX=1,HPOC_RAW_SF_PRE=1  5a,tile"
   "gdaki.t    gin   NCCL_GIN_TYPE=3                                    5a,fused,tile,nowait"
   "proxy.t    gin   NCCL_GIN_TYPE=2                                    5a,fused,tile"
 )
 for run in "${RUNS[@]}"; do
   read -r NAME TR OPT VARS <<< "$run"
+  if [ -n "${P4F_RUNS:-}" ]; then case " $P4F_RUNS " in *" $NAME "*) ;; *) continue ;; esac; fi
   E=()
   if [ "$OPT" != - ]; then IFS=, read -r -a KV <<< "$OPT"; for kv in "${KV[@]}"; do E+=(-e "$kv"); done; fi
   for cell in $CELLS; do

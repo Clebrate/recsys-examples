@@ -104,9 +104,12 @@ def timeline_cell(model, cfg, src, fwd, pre, post, tracer, n_req):
     torch.cuda.synchronize()
     if v is not None:
         v.wait_idle()
-    g = torch.cuda.CUDAGraph()
+    keep = bool(getattr(src, "keep_graph", False))   # raw GDAKI single stream: programmatic edge added after capture
+    g = torch.cuda.CUDAGraph(keep_graph=keep)
     with torch.cuda.graph(g):
         fwd()
+    if keep:
+        src.graph_fixup(g)
     if src is not None:
         src.eager = False
         if hasattr(src, "capture_post"):         # re-capture with the trace buffer
@@ -204,11 +207,18 @@ def run_cell(model, cfg, mode, hist, cand, args, extra_sources):
         items = torch.randint(0, cfg.n_items, (b.total_q,), device=dev)
         flops = cfg.layers * (linear_flops(b.total_q, cfg) + attn_flops(b, cfg, recompute=False))
 
+        # raw GDAKI single stream: the post kernel stays the graph's first node in the traced copy too (as in the plain
+        # graph); the tracer's reset and start stamp follow the PDL bridge
+        post_first = getattr(src, "_ss", False)
+
         def fwd():
             T = tracer[0]
+            if post_first:
+                src.start()
             if T is not None:
                 T.begin(src)
-            src.start()
+            if not post_first:
+                src.start()
             x = model.embed(items, None, b.pos_q)
             y = model.forward_cached(x, b, src.kv, before_attn=src.before_attn, attn_fn=getattr(src, "attn_fn", None))
             src.end()
@@ -234,9 +244,12 @@ def run_cell(model, cfg, mode, hist, cand, args, extra_sources):
                 fwd()
         g = _Eager()
     else:
-        g = torch.cuda.CUDAGraph()
+        keep = bool(getattr(src, "keep_graph", False))   # raw GDAKI single stream: programmatic edge after capture
+        g = torch.cuda.CUDAGraph(keep_graph=keep)
         with torch.cuda.graph(g):
             fwd()
+        if keep:
+            src.graph_fixup(g)
         if src is not None:
             src.eager = False                    # graph replays from now on (split posting allowed)
             if hasattr(src, "capture_post"):

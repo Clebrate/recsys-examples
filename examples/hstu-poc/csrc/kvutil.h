@@ -37,6 +37,7 @@ void wait_flag_gpu(const volatile uint32_t* flag, uint32_t value, uint64_t* stam
 // Request sequence numbers for CPU-posted transports inside CUDA graphs: the graph's first kernel does
 // (*seq)++, and the per-layer wait spins until flags[layer] >= *seq (the CPU stores seq into flags[layer]).
 void seq_inc_gpu(uint32_t* seq, cudaStream_t s);
+cudaError_t seq_inc_pdl_gpu(uint32_t* seq, cudaStream_t s);   // launched with programmatic stream serialization
 void relay_flags_gpu(const volatile uint32_t* host_flags, int n_layers, const uint32_t* seq, uint32_t* ready,
                      cudaStream_t s, unsigned long long* trace = nullptr);   // P4 fused, CPU verbs
 // flags[layer] = *seq, after a system-scope fence (host-mapped flags read by a CPU thread)

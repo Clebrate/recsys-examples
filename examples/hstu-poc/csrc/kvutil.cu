@@ -99,6 +99,22 @@ __global__ void wait_flags_seq_kernel(const volatile uint32_t* flags, int layer,
   if (stamp) stamp[layer] = gtimer();
 }
 void seq_inc_gpu(uint32_t* seq, cudaStream_t s) { seq_inc_kernel<<<1, 1, 0, s>>>(seq); }
+// the same kernel launched with programmatic stream serialization: it may start as soon as the previous kernel in the
+// stream triggers (raw GDAKI single stream: the bridge after the post kernel; it never executes griddepcontrol.wait,
+// so it can finish while the post kernel still runs)
+cudaError_t seq_inc_pdl_gpu(uint32_t* seq, cudaStream_t s) {
+  cudaLaunchAttribute at[1];
+  at[0].id = cudaLaunchAttributeProgrammaticStreamSerialization;
+  at[0].val.programmaticStreamSerializationAllowed = 1;
+  cudaLaunchConfig_t cfg = {};
+  cfg.gridDim = dim3(1, 1, 1);
+  cfg.blockDim = dim3(1, 1, 1);
+  cfg.dynamicSmemBytes = 0;
+  cfg.stream = s;
+  cfg.attrs = at;
+  cfg.numAttrs = 1;
+  return cudaLaunchKernelEx(&cfg, seq_inc_kernel, seq);
+}
 // P4 fused, CPU verbs: relay the CPU's host-mapped per-layer flags into device ready words (one thread polls PCIe,
 // the attention CTAs spin on L2)
 __device__ __forceinline__ void trace_event(unsigned long long* tr, int& n, int l, long long v) {

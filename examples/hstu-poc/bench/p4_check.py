@@ -86,11 +86,16 @@ def main():
         with torch.inference_mode():
             for variant in a.variants.split(","):
                 slow = 0 if variant == "5a" else int(a.slow_ms * 1e6)
-                src = make(cfg).p4_init("copy" if variant == "nowait" else variant, slow_ns=slow)
+                # nowait: the copied kernel without any wait; for the raw GDAKI single-stream levels (HPOC_RAW_PRELAUNCH
+                # >= 2) inside their own graph (tile setup, post kernel first), so it shows the forward runs ahead
+                single = variant == "nowait" and int(os.environ.get("HPOC_RAW_PRELAUNCH", 0)) >= 2 and a.transport == "raw"
+                src = make(cfg).p4_init("tile" if single else ("copy" if variant == "nowait" else variant), slow_ns=slow)
                 if variant == "nowait":
                     src.attn_fn = NoWait(src)
                 src.setup(b)
-                verbs = isinstance(src, VerbsKVSource) or (getattr(src, "pre_launch", 0) and src.p4 == "tile")
+                # posting outside the request graph (CPU verbs, raw GDAKI post graph): launch, sleep, then post; the raw GDAKI
+                # single-stream post kernel is inside the graph and spins slow_ns after its trigger instead
+                verbs = isinstance(src, VerbsKVSource) or (getattr(src, "pre_launch", 0) == 1 and src.p4 == "tile")
                 res = {}
 
                 def fwd():
@@ -108,9 +113,12 @@ def main():
                         src.post_replay(0)
                 torch.cuda.current_stream().wait_stream(s)
                 torch.cuda.synchronize()
-                g = torch.cuda.CUDAGraph()
+                keep = bool(getattr(src, "keep_graph", False))   # raw GDAKI single stream: edge added after capture
+                g = torch.cuda.CUDAGraph(keep_graph=keep)
                 with torch.cuda.graph(g):
                     fwd()
+                if keep:
+                    src.graph_fixup(g)
                 src.eager = False                   # graph replays: split posting allowed
                 if hasattr(src, "capture_post"):
                     src.capture_post()
