@@ -93,3 +93,34 @@ kernel runs.
   - `tools/p4f_check.sh` → `logs/p4f_check_final_ss2.log`;
   - summaries with `tools/tl_compare.py` and `tools/ss_timeline.py`.
 - **Levels in the run scripts:** `raw.sfg.tile`, `raw.sf.tile`, `raw.sk.tile`, `raw.ss.tile`.
+
+## Next step, not built: CPU posting with the completion queue in GPU memory
+
+This combines the early posting of CPU verbs per-tile (`verbs.t4s.tile`) with this level's completion checks in the
+attention. Nothing below is built or measured; the effects are estimates from the measured timelines.
+
+- **Posting:** the CPU posts each request's reads, as `verbs.t4s.tile` does: 2–3 µs after the request is issued,
+  before the graph launch, or right after it. There is no GPU post kernel and no polling worker thread.
+- **Completions:** the NIC writes completion entries into a completion queue in GPU memory, and the attention checks
+  them as in this level (wait mode 6). CPU verbs per-tile's relay, which ends 0.4–0.7 µs after the last completion,
+  goes away.
+- **How to build it:**
+  - Standard ibverbs cannot put a completion queue in GPU memory. mlx5 direct verbs (DEVX) can. The queue pair would
+    have its send queue in host memory and its completion queue in GPU memory registered as a user memory region, the
+    way DOCA GPUNetIO places its queues.
+  - The CPU then writes the work requests, the doorbell record and the doorbell itself, as libmlx5 does inside
+    `ibv_post_send`.
+  - Posting from the CPU into raw GDAKI's DOCA queue pairs instead, whose send queues are in GPU memory, needs a
+    read-back from the GPU's memory window before every doorbell. PCIe does not order the CPU's writes to the GPU
+    against its doorbell write to the NIC.
+- **Watch words:** the CPU writes them through GDRCopy, since it knows every work request's index. When it posts after
+  the graph launch, the words need the request's sequence tag, because the attention may already be running.
+- **Expected effect:**
+  - On small transfer-bound requests, the early transfer start of CPU verbs. There this level trails CPU verbs per-tile
+    by up to 2.5%.
+  - With the graph launched before posting, this level's early forward start on the smallest compute-bound requests.
+    There it leads CPU verbs per-tile by up to 3%.
+  - The attention's two-load check stays. Without a polling worker, no CPU core spins.
+- **Cost:** mlx5-specific posting code instead of portable ibverbs, and the CPU no longer sees completions. Isolated
+  requests do not need them: a request's end shows that all its reads have completed. Back-to-back serving would need
+  send-queue slot tracking. About one to two days of work.

@@ -779,7 +779,8 @@ batch size B, new tokens per user N and cached prefix P.*
      completes while such a kernel runs. A single-stream form, with a short post kernel as the request graph's first
      node and the completion checks in the attention, was measured in its own campaign
      ([raw-single-stream.md](raw-single-stream.md)): it rings the first doorbell 2.1–4.1 µs after its post kernel
-     starts and is faster than the post graph at 24 of 214 points, slower at none.
+     starts and is faster than the post graph at 24 of 214 points, slower at none. Posting from the CPU into a
+     completion queue in GPU memory, outlined there, would combine CPU verbs' early start with these completion checks.
   2. *Launching the graph before posting anything* on compute-bound requests (CPU verbs): with layer 0 posted before
      the launch, CPU verbs per-tile's graph launch returns 10–11 µs after the request is issued (the local hit's:
      3.4–3.6 µs), and its first attention starts 10–12 µs after the local hit's (raw GDAKI per-tile: 4–5 µs; S
