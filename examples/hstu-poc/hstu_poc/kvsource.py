@@ -703,6 +703,9 @@ class RawGdakiSource(RemoteKV):
             woffs.append(woff)
         V = len(plans)
         rmax = max(1, max(len(r) for reads in plans for r in reads))
+        # a QP's reads of one request must fit its send queue and completion queue (4096 entries, bench/p2.py), or the
+        # kernel would overwrite its own WQEs and a watched CQE slot could be rewritten a lap later
+        assert rmax <= 4096, f"{rmax} reads on one queue pair exceed the 4096-entry send queue"
         desc = torch.zeros(V, nq, rmax, 3, dtype=torch.int64)
         tot = torch.zeros(V, nq, dtype=torch.int32)
         for v, reads in enumerate(plans):

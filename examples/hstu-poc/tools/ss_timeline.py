@@ -11,7 +11,8 @@ Per (mode, config, B, L), medians over the traced requests, in microseconds from
   pubN   last progress word published (the post kernel's publisher is done; it exits right after)
   aN     last attention ended
   end    the host saw the request's output event
-  pend   last doorbell stamp (post kernel v4: the stamp after its cumulative tickets, i.e. the kernel's end)
+  pend   last doorbell stamp (raw_post_plan_kernel, level 3: the stamp after its watch words, about its end; level 3
+         has no publisher, so pub1, pubN and ovl are empty: compare a0 with pend)
   att    attention duration: mean over layers of (attention end - attention start)
   gap    ops between attentions: mean over layers of (attention l+1 start - attention l end)
   ovl    a0 < pubN: the forward ran while the post kernel was still running (share of requests)

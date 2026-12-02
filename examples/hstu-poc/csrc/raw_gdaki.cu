@@ -406,8 +406,8 @@ __global__ void raw_post_tiled2_kernel(doca_gpu_dev_verbs_qp** qps, int nqp, con
 // stream, a 1-thread bridge launched with programmatic stream serialization (seq_inc_pdl), can start at once; the
 // forward's kernels depend on the bridge only (captured graph: post -programmatic-> bridge -> embedding -> ...).
 // Measured on H100 (CUDA 13.3): the embedding still starts only once this kernel has completed (a kernel does not
-// overlap the kernel two launches back), so the forward waits for the whole transfer; see version 4 for the form that
-// keeps the forward running. It bumps its own request counter (seq_ctr; no seq_inc node in
+// overlap the kernel two launches back), so the forward waits for the whole transfer; raw_post_plan_kernel (level 3,
+// RawGdaki::post_plan) is the form that keeps the forward running. It bumps its own request counter (seq_ctr; no seq_inc node in
 // front of it) and tags the progress words with it. slow_ns > 0 (slow-producer check): thread 0 spins after the trigger,
 // before anything is posted, so the forward runs ahead and its attention has to wait.
 __global__ void raw_post_tiled3_kernel(doca_gpu_dev_verbs_qp** qps, int nqp, const Seg* segs, const int* lp,
@@ -448,6 +448,9 @@ __global__ void raw_post_tiled3_kernel(doca_gpu_dev_verbs_qp** qps, int nqp, con
 // the CQE watch words: watch[(l * max_steps + k) * nqp + q] = (op_own address of the CQE of WQE base_q + c - 1) << 1 |
 // the owner bit of its lap; 0 when c = 0 (wait mode 6). Thread 0 triggers the programmatic dependent launch on entry
 // (the forward's first kernel runs beside this kernel; its second kernel starts once this kernel has completed).
+// The words carry no request tag: the attentions read them many launches after this kernel, which on H100 (CUDA 13.3)
+// never start before it has completed (measured: no kernel starts before the kernel two launches back has completed);
+// the graph API states only the programmatic edge. Stale words of the previous request would pass at once.
 // Trace: tr[TRACE_DB + q] = QP q rung, tr[TRACE_DB + 16 + q] = watch words written.
 __global__ void raw_post_plan_kernel(doca_gpu_dev_verbs_qp** qps, int nqp, const long long* desc, int rmax,
                                      const int* woff, int nwords, const int* tot, uint64_t rbase, uint32_t rkey_be,
@@ -488,6 +491,11 @@ __global__ void raw_post_plan_kernel(doca_gpu_dev_verbs_qp** qps, int nqp, const
     __syncthreads();   // every warp's WQEs of every QP are written
   else
     __syncwarp();      // one warp per QP: its own WQEs
+  if (ww == 0 && lane == 0) {
+    // every WQE before base has completed (the previous request's attention saw its completions): keep DOCA's software
+    // CQ consumer index in step, so a DOCA poll (another level in the same process) keeps a valid window
+    doca_gpu_dev_verbs_qp_get_cq_sq(qp)->cqe_ci = base;
+  }
   if (ww == 0 && lane == 0 && n > 0) {
     qp->sq_rsvd_index = base + (unsigned long long)n;
     doca_gpu_dev_verbs_mark_wqes_ready<RAW_EXCL>(qp, base, base + (unsigned long long)n - 1ull);

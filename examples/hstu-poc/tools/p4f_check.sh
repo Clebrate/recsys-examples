@@ -1,7 +1,8 @@
 #!/bin/bash
 # Slow-producer correctness check (bench/p4_check.py) of the implementations of the final plain-run campaign
 # (results/p2final) and of the per-tile options of the timeline session (results/tlfinal), with their builds
-# (ext_v20 / attn_v6). Posting is delayed by 2 ms and the KV rows are zeroed before each request: every variant must
+# (ext_v20 / attn_v6, logs/p4f_check_final.log), and of the raw GDAKI single-stream levels (ext_v26 / attn_v9 at 680222a; ext_v27 / attn_v9, the default
+# now, logs/p4f_check_final_ss.log). Posting is delayed by 2 ms and the KV rows are zeroed before each request: every variant must
 # give the output of the wait kernel without delay bit for bit; 'nowait' (no wait at all) must differ.
 # (logs/p4f_check.log: the same check of the previous campaign's implementations, builds ext_v18 / attn_v6.)
 #   tools/p4f_check.sh JOB > logs/p4f_check_final.log        (P4F_CELLS overrides the cells: config:B:L ...;
@@ -12,8 +13,8 @@ D=/lustre/fsw/coreai_devtech_all/junyiq
 POC=$D/hstu-kv-rdma/repos/recsys-examples/examples/hstu-poc
 S=$POC/scripts/srun2.sh
 cd "$POC"
-# ext_v26 / attn_v9 by default (single-stream levels); logs/p4f_check_final.log ran ext_v20 / attn_v6
-export HPOC_BUILD_DIR=${HPOC_BUILD_DIR:-$POC/build/ext_v26}
+# ext_v27 / attn_v9 by default (single-stream levels); logs/p4f_check_final.log ran ext_v20 / attn_v6
+export HPOC_BUILD_DIR=${HPOC_BUILD_DIR:-$POC/build/ext_v27}
 AB=${HPOC_ATTN_BUILD_DIR:-$POC/build/attn_v9}
 F='NCCL INFO|UserWarning|warn|UMEM|umem|DMABUF'
 CELLS=${P4F_CELLS:-"M:2:4096 S:1:1024 L:1:512"}
@@ -31,7 +32,7 @@ RUNS=(
   "raw.t      raw   -                                                  5a,fused,tile,nowait"
   "raw.t2     raw   HPOC_RAW_POST=2                                    5a,tile"
   "raw.pl     raw   HPOC_RAW_POST=2,HPOC_RAW_PRELAUNCH=1               5a,tile"
-  "raw.ss     raw   HPOC_RAW_POST=2,HPOC_RAW_PRELAUNCH=2               5a,tile,nowait"
+  "raw.ss     raw   HPOC_RAW_POST=2,HPOC_RAW_PRELAUNCH=2               5a,tile"
   "raw.ssg    raw   HPOC_RAW_POST=2,HPOC_RAW_PRELAUNCH=2,HPOC_RAW_GDRIDX=1  5a,tile"
   "raw.plg    raw   HPOC_RAW_POST=2,HPOC_RAW_PRELAUNCH=1,HPOC_RAW_GDRIDX=1  5a,tile"
   "raw.sf     raw   HPOC_RAW_POST=2,HPOC_RAW_PRELAUNCH=3               5a,tile,nowait"

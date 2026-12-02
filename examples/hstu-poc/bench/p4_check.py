@@ -87,7 +87,8 @@ def main():
             for variant in a.variants.split(","):
                 slow = 0 if variant == "5a" else int(a.slow_ms * 1e6)
                 # nowait: the copied kernel without any wait; for the raw GDAKI single-stream levels (HPOC_RAW_PRELAUNCH
-                # >= 2) inside their own graph (tile setup, post kernel first), so it shows the forward runs ahead
+                # >= 2) inside their own graph (tile setup, post kernel first). With level 3 it shows the forward runs
+                # ahead of the transfer; level 2 runs the forward only after the whole transfer, so there it cannot differ
                 single = variant == "nowait" and int(os.environ.get("HPOC_RAW_PRELAUNCH", 0)) >= 2 and a.transport == "raw"
                 src = make(cfg).p4_init("tile" if single else ("copy" if variant == "nowait" else variant), slow_ns=slow)
                 if variant == "nowait":

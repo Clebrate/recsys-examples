@@ -8,7 +8,8 @@
 # mode = transport.level.variant: transport verbs|raw|gdaki|proxy; level b (basic), b2 (basic again: run-to-run
 # noise), t (--tuned: every option), zc (GDAKI zero-copy descriptor only), spin (verbs spinning worker only),
 # ac (GIN adaptive contexts only); variant 5a|pdl|pdl_early|fused|tile (P4 wait variants; tile = per-tile waits on
-# every mechanism). Builds: ext_v20 / attn_v6 (default, levels t4s and pl: docs/results.md Appendix C); ext_v13 / attn_v2 (raw GDAKI
+# every mechanism). Builds: ext_v27 / attn_v9 (default since the single-stream levels ss, sf, sfg, sk); ext_v20 / attn_v6 (the
+# final campaign, levels t4s and pl: docs/results.md Appendix C); ext_v13 / attn_v2 (raw GDAKI
 # per-tile); ext_v12 (GIN per-tile); earlier P2t runs used ext_v8 / attn and ext_v9 / attn_v2 (CPU verbs per-tile).
 set -u
 J=$1; GRIDN=$2; MODES=$3
@@ -18,13 +19,13 @@ R=${P2T_OUT:-$D/hstu-kv-rdma/results/p2t}   # P2T_OUT: e.g. results/p2t_ctl for 
 S=$POC/scripts/srun2.sh
 mkdir -p $R
 cd "$POC"
-# ext_v20 / attn_v6 (default): the builds of the report's final campaign (results/p2final, results/tlfinal): the
+# ext_v20 / attn_v6 (the default before the single-stream levels): the builds of the report's final campaign (results/p2final, results/tlfinal): the
 # attention sources unchanged since 1196d77 and the extension with GDRCopy progress words (levels t4, t4s). Earlier
 # campaigns ran ext_v18 / attn_v6 (results/p2f, tl7) and ext_v19 / attn_v7 (results/p2g, tl8; 9ecd29f). A build directory rebuilds in place when its sources
 # change: a new source state gets a new directory
-# ext_v26 / attn_v9 (default since the raw GDAKI single-stream levels ss, sf, sfg, sk: post_plan kernel, attention wait
+# ext_v27 / attn_v9 (default since the raw GDAKI single-stream levels ss, sf, sfg, sk: post_plan kernel, attention wait
 # mode 6); the final campaign builds ext_v20 / attn_v6 stay as they are (pass HPOC_BUILD_DIR / HPOC_ATTN_BUILD_DIR)
-export HPOC_BUILD_DIR=${HPOC_BUILD_DIR:-$POC/build/ext_v26}
+export HPOC_BUILD_DIR=${HPOC_BUILD_DIR:-$POC/build/ext_v27}
 AB=${HPOC_ATTN_BUILD_DIR:-$POC/build/attn_v9}
 case $GRIDN in
   small) CELLS=("--configs S,M,L --L 512,1024,1536,2048,3072,4096 --B 1,2,4,8 --budget-s 1.0 --min-iters 50 --max-iters 1000") ;;
