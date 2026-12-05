@@ -161,10 +161,23 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
           return check_pattern_host(base.data_ptr(), rows.data_ptr<int64_t>(), (int)rows.size(0), seed);
         },
         py::arg("base"), py::arg("rows"), py::arg("seed"));
+  m.def("enable_peer", [](int peer) {
+    cudaError_t e = cudaDeviceEnablePeerAccess(peer, 0);
+    if (e == cudaErrorPeerAccessAlreadyEnabled) cudaGetLastError();
+    else TORCH_CHECK(e == cudaSuccess, cudaGetErrorString(e));
+  });
+  m.def("peer_copy", [](torch::Tensor dst, torch::Tensor src) {
+    TORCH_CHECK(dst.is_cuda() && src.is_cuda() && dst.is_contiguous() && src.is_contiguous(), "contiguous GPU ranges required");
+    TORCH_CHECK(dst.nbytes() == src.nbytes(), "peer copy byte mismatch");
+    // P2P is enabled explicitly and both buffers use cudaMalloc. This form is
+    // graph-capturable on the target stack, unlike cudaMemcpyPeerAsync there.
+    cudaError_t e = cudaMemcpyAsync(dst.data_ptr(), src.data_ptr(), dst.nbytes(), cudaMemcpyDeviceToDevice, cur());
+    TORCH_CHECK(e == cudaSuccess, cudaGetErrorString(e));
+  });
   py::class_<VerbsKV>(m, "VerbsKV")
-      .def(py::init<const std::string&, int64_t, bool, int, int, int, int>(), py::arg("dev"), py::arg("bytes"),
+      .def(py::init<const std::string&, int64_t, bool, int, int, int, int, uint64_t>(), py::arg("dev"), py::arg("bytes"),
            py::arg("gpu_buffer"), py::arg("nqp") = 2, py::arg("max_layers") = 64, py::arg("flush_mode") = 0,
-           py::arg("cpu_core") = -1)
+           py::arg("cpu_core") = -1, py::arg("external_buffer") = 0)
       .def("local_info", &VerbsKV::local_info)
       .def("connect", &VerbsKV::connect)
       .def("local", [](VerbsKV& v) {
