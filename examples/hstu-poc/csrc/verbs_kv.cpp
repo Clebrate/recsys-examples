@@ -61,6 +61,7 @@ struct VerbsImpl {
   void* buf = nullptr;
   size_t bytes = 0;
   bool gpu = false;
+  bool owns_buffer = true;  // a second NIC can register an existing CPU/GPU KV pool
   int cuda_dev = -1;
   int port = 1;
   ibv_port_attr pattr{};
@@ -483,7 +484,7 @@ static void worker_main(VerbsImpl* p) {
 }
 
 VerbsKV::VerbsKV(const std::string& dev, int64_t bytes, bool gpu_buffer, int nqp, int max_layers, int flush_mode,
-                 int cpu_core)
+                 int cpu_core, uint64_t external_buffer)
     : p_(new VerbsImpl) {
   int n = 0;
   ibv_device** list = ibv_get_device_list(&n);
@@ -513,15 +514,20 @@ VerbsKV::VerbsKV(const std::string& dev, int64_t bytes, bool gpu_buffer, int nqp
   }
   p_->bytes = (size_t)bytes;
   p_->gpu = gpu_buffer;
+  p_->owns_buffer = external_buffer == 0;
   if (gpu_buffer) {
     CUDACHK(cudaGetDevice(&p_->cuda_dev));
-    CUDACHK(cudaMalloc(&p_->buf, p_->bytes));
+    if (external_buffer) p_->buf = reinterpret_cast<void*>(external_buffer);
+    else CUDACHK(cudaMalloc(&p_->buf, p_->bytes));
     CUdevice cd;
     cuDeviceGet(&cd, p_->cuda_dev);
     cuDeviceGetAttribute(&p_->gdr_order, CU_DEVICE_ATTRIBUTE_GPU_DIRECT_RDMA_WRITES_ORDERING, cd);
   } else {
-    p_->buf = numa_host_alloc(p_->bytes, nic_numa(dev));
-    memset(p_->buf, 0, p_->bytes);   // first touch on the bound node
+    if (external_buffer) p_->buf = reinterpret_cast<void*>(external_buffer);
+    else {
+      p_->buf = numa_host_alloc(p_->bytes, nic_numa(dev));
+      memset(p_->buf, 0, p_->bytes);   // first touch on the bound node
+    }
   }
   int access = IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_WRITE | IBV_ACCESS_REMOTE_READ;
   p_->mr = ibv_reg_mr(p_->pd, p_->buf, p_->bytes, access);
@@ -530,13 +536,13 @@ VerbsKV::VerbsKV(const std::string& dev, int64_t bytes, bool gpu_buffer, int nqp
   p_->flush_mode = flush_mode;
   p_->cpu_core = cpu_core;
   if (gpu_buffer) {
-    CUDACHK(cudaHostAlloc((void**)&p_->flags_host, max_layers * sizeof(uint32_t), cudaHostAllocMapped));
+    CUDACHK(cudaHostAlloc((void**)&p_->flags_host, max_layers * sizeof(uint32_t), cudaHostAllocMapped | cudaHostAllocPortable));
     memset(p_->flags_host, 0, max_layers * sizeof(uint32_t));
     CUDACHK(cudaHostGetDevicePointer((void**)&p_->flags_dev, p_->flags_host, 0));
-    CUDACHK(cudaHostAlloc((void**)&p_->prog_host, max_layers * sizeof(uint64_t), cudaHostAllocMapped));
+    CUDACHK(cudaHostAlloc((void**)&p_->prog_host, max_layers * sizeof(uint64_t), cudaHostAllocMapped | cudaHostAllocPortable));
     memset(p_->prog_host, 0, max_layers * sizeof(uint64_t));
     CUDACHK(cudaHostGetDevicePointer((void**)&p_->prog_dev, p_->prog_host, 0));
-    CUDACHK(cudaHostAlloc((void**)&p_->wflags_host, (max_layers + 1) * sizeof(uint32_t), cudaHostAllocMapped));
+    CUDACHK(cudaHostAlloc((void**)&p_->wflags_host, (max_layers + 1) * sizeof(uint32_t), cudaHostAllocMapped | cudaHostAllocPortable));
     memset(p_->wflags_host, 0, (max_layers + 1) * sizeof(uint32_t));
     CUDACHK(cudaHostGetDevicePointer((void**)&p_->wflags_dev, p_->wflags_host, 0));
     p_->done_host = p_->wflags_host + max_layers;
@@ -814,7 +820,7 @@ void VerbsKV::destroy() {
   if (p_->pd) ibv_dealloc_pd(p_->pd);
   ibv_close_device(p_->ctx);
   p_->ctx = nullptr;
-  if (p_->buf) {
+  if (p_->buf && p_->owns_buffer) {
     if (p_->gpu) cudaFree(p_->buf);
     else munmap(p_->buf, p_->bytes);
   }
