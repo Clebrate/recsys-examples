@@ -1,0 +1,8 @@
+{
+  "aggregation": "Arithmetic mean of available stage-reported latencies, each stage equally weighted",
+  "input_rows": 160,
+  "output_rows": 132,
+  "main_scheme_count": 17,
+  "input_sha256": "e0d2b7be7f76feef7b5d29f8b02c8121313188fcc66f7c65dac292c20b62c703",
+  "speedup_baseline": "Average recompute for the same B,L; empty if unmeasured"
+}

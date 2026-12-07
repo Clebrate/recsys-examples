@@ -1,0 +1,36 @@
+{
+  "job": "6782632",
+  "state": "COMPLETED",
+  "exit_code": "0:0",
+  "elapsed": "00:08:44",
+  "nodes": [
+    "eos0303",
+    "eos0443"
+  ],
+  "records": 240,
+  "transfer_records": 192,
+  "reference_records": 48,
+  "units": {
+    "times": "ms",
+    "raw_effective_gbps": "decimal GB/s, despite legacy lowercase key"
+  },
+  "metadata_publication_filter": "Only interface inventory unrelated to the tested route omitted; active IPoIB routes/endpoints and all measured values preserved. Full original metadata remains in study workspace.",
+  "original_metadata_sha256": "d99cded208376d086aa21d0af5245484f6b9d3fb95985205605b80523a3be988",
+  "files": [
+    {
+      "path": "run1/COMPLETE",
+      "bytes": 33,
+      "sha256": "f8a2d6d879fc525f694fffa569e5b158875f5be8bb252054077f14498743eea6"
+    },
+    {
+      "path": "run1/transport.jsonl",
+      "bytes": 251230,
+      "sha256": "8cb6884f850bc643e8126557b0825421b1e18f9f550e6895bf86c5578dbb37ce"
+    },
+    {
+      "path": "run1/transport.metadata.json",
+      "bytes": 19109,
+      "sha256": "27059f5d7cd4e4448f3b107b376a947115df2ce424425b9a3fa0ea10785775a5"
+    }
+  ]
+}

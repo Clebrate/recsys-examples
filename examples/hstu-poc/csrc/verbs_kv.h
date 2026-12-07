@@ -19,7 +19,7 @@ class VerbsKV {
   // dev: e.g. "mlx5_0". gpu_buffer: local memory on the current CUDA device (else host, NUMA of the NIC).
   // flush_mode: 0 none, 1 cuFlushGPUDirectRDMAWrites after each completed layer.
   VerbsKV(const std::string& dev, int64_t bytes, bool gpu_buffer, int nqp, int max_layers, int flush_mode,
-          int cpu_core);
+          int cpu_core, uint64_t external_buffer = 0);
   ~VerbsKV();
   std::string local_info() const;              // serialized QP numbers, LID, address, rkey
   void connect(const std::string& remote_info);

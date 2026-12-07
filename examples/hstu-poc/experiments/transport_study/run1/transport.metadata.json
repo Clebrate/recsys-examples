@@ -1,0 +1,499 @@
+{
+  "nodes": [
+    {
+      "host": "eos0303.eos.clusters.nvidia.com",
+      "tcp_ip": "172.16.65.59",
+      "address_selection": "mlx5_0_ip",
+      "nic_netdevices": [
+        "ibp24s0"
+      ],
+      "interfaces": [
+        {
+          "ifname": "ibp24s0",
+          "addr_info": [
+            {
+              "family": "inet",
+              "scope": "global",
+              "local": "172.16.65.59"
+            }
+          ],
+          "mtu": 2044,
+          "link_type": "infiniband"
+        }
+      ],
+      "ibdev2netdev": "[Errno 2] No such file or directory: 'ibdev2netdev'",
+      "topology": "\u001b[4mGPU0\tGPU1\tGPU2\tGPU3\tGPU4\tGPU5\tGPU6\tGPU7\tNIC0\tNIC1\tNIC2\tNIC3\tNIC4\tNIC5\tNIC6\tNIC7\tNIC8\tNIC9\tNIC10\tNIC11\tCPU Affinity\tNUMA Affinity\tGPU NUMA ID\u001b[0m\nGPU0\t X \tNV18\tNV18\tNV18\tNV18\tNV18\tNV18\tNV18\tPXB\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\t0-55,112-167\t0\t\tN/A\nGPU1\tNV18\t X \tNV18\tNV18\tNV18\tNV18\tNV18\tNV18\tSYS\tSYS\tSYS\tPXB\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\t0-55,112-167\t0\t\tN/A\nGPU2\tNV18\tNV18\t X \tNV18\tNV18\tNV18\tNV18\tNV18\tSYS\tSYS\tSYS\tSYS\tPXB\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\t0-55,112-167\t0\t\tN/A\nGPU3\tNV18\tNV18\tNV18\t X \tNV18\tNV18\tNV18\tNV18\tSYS\tSYS\tSYS\tSYS\tSYS\tPXB\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\t0-55,112-167\t0\t\tN/A\nGPU4\tNV18\tNV18\tNV18\tNV18\t X \tNV18\tNV18\tNV18\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tPXB\tSYS\tSYS\tSYS\tSYS\tSYS\t56-111,168-223\t1\t\tN/A\nGPU5\tNV18\tNV18\tNV18\tNV18\tNV18\t X \tNV18\tNV18\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tPXB\tSYS\tSYS\t56-111,168-223\t1\t\tN/A\nGPU6\tNV18\tNV18\tNV18\tNV18\tNV18\tNV18\t X \tNV18\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tPXB\tSYS\t56-111,168-223\t1\t\tN/A\nGPU7\tNV18\tNV18\tNV18\tNV18\tNV18\tNV18\tNV18\t X \tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tPXB\t56-111,168-223\t1\t\tN/A\nNIC0\tPXB\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\t X \tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\t\t\t\t\nNIC1\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\t X \tPIX\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\t\t\t\t\nNIC2\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tPIX\t X \tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\t\t\t\t\nNIC3\tSYS\tPXB\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\t X \tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\t\t\t\t\nNIC4\tSYS\tSYS\tPXB\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\t X \tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\t\t\t\t\nNIC5\tSYS\tSYS\tSYS\tPXB\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\t X \tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\t\t\t\t\nNIC6\tSYS\tSYS\tSYS\tSYS\tPXB\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\t X \tSYS\tSYS\tSYS\tSYS\tSYS\t\t\t\t\nNIC7\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\t X \tPIX\tSYS\tSYS\tSYS\t\t\t\t\nNIC8\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tPIX\t X \tSYS\tSYS\tSYS\t\t\t\t\nNIC9\tSYS\tSYS\tSYS\tSYS\tSYS\tPXB\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\t X \tSYS\tSYS\t\t\t\t\nNIC10\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tPXB\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\t X \tSYS\t\t\t\t\nNIC11\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tPXB\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\t X \t\t\t\t\n\nLegend:\n\n  X    = Self\n  SYS  = Connection traversing PCIe as well as the SMP interconnect between NUMA nodes (e.g., QPI/UPI)\n  NODE = Connection traversing PCIe as well as the interconnect between PCIe Host Bridges within a NUMA node\n  PHB  = Connection traversing PCIe as well as a PCIe Host Bridge (typically the CPU)\n  PXB  = Connection traversing multiple PCIe bridges (without traversing the PCIe Host Bridge)\n  PIX  = Connection traversing at most a single PCIe bridge\n  NV#  = Connection traversing a bonded set of # NVLinks\n\nNIC Legend:\n\n  NIC0: mlx5_0\n  NIC1: mlx5_1\n  NIC2: mlx5_2\n  NIC3: mlx5_3\n  NIC4: mlx5_4\n  NIC5: mlx5_5\n  NIC6: mlx5_6\n  NIC7: mlx5_7\n  NIC8: mlx5_8\n  NIC9: mlx5_9\n  NIC10: mlx5_10\n  NIC11: mlx5_11",
+      "gpu": "NVIDIA H100 80GB HBM3, 535.129.03\nNVIDIA H100 80GB HBM3, 535.129.03\nNVIDIA H100 80GB HBM3, 535.129.03\nNVIDIA H100 80GB HBM3, 535.129.03\nNVIDIA H100 80GB HBM3, 535.129.03\nNVIDIA H100 80GB HBM3, 535.129.03\nNVIDIA H100 80GB HBM3, 535.129.03\nNVIDIA H100 80GB HBM3, 535.129.03",
+      "affinity": [
+        46
+      ],
+      "torch": "2.13.0a0+9186a08b2c.nv26.07",
+      "cuda": "13.3",
+      "intraop_threads": 1,
+      "omp_num_threads_env": "16",
+      "tcp_sysctls": {
+        "tcp_rmem": "4096\t131072\t6291456",
+        "tcp_wmem": "4096\t16384\t4194304",
+        "tcp_window_scaling": "1",
+        "tcp_moderate_rcvbuf": "1",
+        "tcp_congestion_control": "cubic"
+      },
+      "route_to_peer": "proc_route 172.16.65.199 dev ibp24s0"
+    },
+    {
+      "host": "eos0443.eos.clusters.nvidia.com",
+      "tcp_ip": "172.16.65.199",
+      "address_selection": "mlx5_0_ip",
+      "nic_netdevices": [
+        "ibp24s0"
+      ],
+      "interfaces": [
+        {
+          "ifname": "ibp24s0",
+          "addr_info": [
+            {
+              "family": "inet",
+              "scope": "global",
+              "local": "172.16.65.199"
+            }
+          ],
+          "mtu": 2044,
+          "link_type": "infiniband"
+        }
+      ],
+      "ibdev2netdev": "[Errno 2] No such file or directory: 'ibdev2netdev'",
+      "topology": "\u001b[4mGPU0\tGPU1\tGPU2\tGPU3\tGPU4\tGPU5\tGPU6\tGPU7\tNIC0\tNIC1\tNIC2\tNIC3\tNIC4\tNIC5\tNIC6\tNIC7\tNIC8\tNIC9\tNIC10\tNIC11\tCPU Affinity\tNUMA Affinity\tGPU NUMA ID\u001b[0m\nGPU0\t X \tNV18\tNV18\tNV18\tNV18\tNV18\tNV18\tNV18\tPXB\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\t0-55,112-167\t0\t\tN/A\nGPU1\tNV18\t X \tNV18\tNV18\tNV18\tNV18\tNV18\tNV18\tSYS\tSYS\tSYS\tPXB\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\t0-55,112-167\t0\t\tN/A\nGPU2\tNV18\tNV18\t X \tNV18\tNV18\tNV18\tNV18\tNV18\tSYS\tSYS\tSYS\tSYS\tPXB\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\t0-55,112-167\t0\t\tN/A\nGPU3\tNV18\tNV18\tNV18\t X \tNV18\tNV18\tNV18\tNV18\tSYS\tSYS\tSYS\tSYS\tSYS\tPXB\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\t0-55,112-167\t0\t\tN/A\nGPU4\tNV18\tNV18\tNV18\tNV18\t X \tNV18\tNV18\tNV18\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tPXB\tSYS\tSYS\tSYS\tSYS\tSYS\t56-111,168-223\t1\t\tN/A\nGPU5\tNV18\tNV18\tNV18\tNV18\tNV18\t X \tNV18\tNV18\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tPXB\tSYS\tSYS\t56-111,168-223\t1\t\tN/A\nGPU6\tNV18\tNV18\tNV18\tNV18\tNV18\tNV18\t X \tNV18\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tPXB\tSYS\t56-111,168-223\t1\t\tN/A\nGPU7\tNV18\tNV18\tNV18\tNV18\tNV18\tNV18\tNV18\t X \tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tPXB\t56-111,168-223\t1\t\tN/A\nNIC0\tPXB\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\t X \tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\t\t\t\t\nNIC1\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\t X \tPIX\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\t\t\t\t\nNIC2\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tPIX\t X \tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\t\t\t\t\nNIC3\tSYS\tPXB\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\t X \tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\t\t\t\t\nNIC4\tSYS\tSYS\tPXB\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\t X \tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\t\t\t\t\nNIC5\tSYS\tSYS\tSYS\tPXB\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\t X \tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\t\t\t\t\nNIC6\tSYS\tSYS\tSYS\tSYS\tPXB\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\t X \tSYS\tSYS\tSYS\tSYS\tSYS\t\t\t\t\nNIC7\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\t X \tPIX\tSYS\tSYS\tSYS\t\t\t\t\nNIC8\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tPIX\t X \tSYS\tSYS\tSYS\t\t\t\t\nNIC9\tSYS\tSYS\tSYS\tSYS\tSYS\tPXB\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\t X \tSYS\tSYS\t\t\t\t\nNIC10\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tPXB\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\t X \tSYS\t\t\t\t\nNIC11\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tPXB\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\tSYS\t X \t\t\t\t\n\nLegend:\n\n  X    = Self\n  SYS  = Connection traversing PCIe as well as the SMP interconnect between NUMA nodes (e.g., QPI/UPI)\n  NODE = Connection traversing PCIe as well as the interconnect between PCIe Host Bridges within a NUMA node\n  PHB  = Connection traversing PCIe as well as a PCIe Host Bridge (typically the CPU)\n  PXB  = Connection traversing multiple PCIe bridges (without traversing the PCIe Host Bridge)\n  PIX  = Connection traversing at most a single PCIe bridge\n  NV#  = Connection traversing a bonded set of # NVLinks\n\nNIC Legend:\n\n  NIC0: mlx5_0\n  NIC1: mlx5_1\n  NIC2: mlx5_2\n  NIC3: mlx5_3\n  NIC4: mlx5_4\n  NIC5: mlx5_5\n  NIC6: mlx5_6\n  NIC7: mlx5_7\n  NIC8: mlx5_8\n  NIC9: mlx5_9\n  NIC10: mlx5_10\n  NIC11: mlx5_11",
+      "gpu": "NVIDIA H100 80GB HBM3, 535.129.03\nNVIDIA H100 80GB HBM3, 535.129.03\nNVIDIA H100 80GB HBM3, 535.129.03\nNVIDIA H100 80GB HBM3, 535.129.03\nNVIDIA H100 80GB HBM3, 535.129.03\nNVIDIA H100 80GB HBM3, 535.129.03\nNVIDIA H100 80GB HBM3, 535.129.03\nNVIDIA H100 80GB HBM3, 535.129.03",
+      "affinity": [
+        46
+      ],
+      "torch": "2.13.0a0+9186a08b2c.nv26.07",
+      "cuda": "13.3",
+      "intraop_threads": 1,
+      "omp_num_threads_env": "16",
+      "tcp_sysctls": {
+        "tcp_rmem": "4096\t131072\t6291456",
+        "tcp_wmem": "4096\t16384\t4194304",
+        "tcp_window_scaling": "1",
+        "tcp_moderate_rcvbuf": "1",
+        "tcp_congestion_control": "cubic"
+      },
+      "route_to_peer": "proc_route 172.16.65.59 dev ibp24s0"
+    }
+  ],
+  "connections": {
+    "1": {
+      "transport": "tcp",
+      "streams": 1,
+      "chunk_bytes": 1048576,
+      "worker_cores": [
+        48
+      ],
+      "buffer_bytes_requested": 0,
+      "connections": [
+        {
+          "stream": 0,
+          "local": [
+            "172.16.65.59",
+            34616
+          ],
+          "peer": [
+            "172.16.65.199",
+            29861
+          ],
+          "send_buffer_bytes": 87040,
+          "receive_buffer_bytes": 131072,
+          "tcp_nodelay": true
+        }
+      ]
+    },
+    "4": {
+      "transport": "tcp",
+      "streams": 4,
+      "chunk_bytes": 1048576,
+      "worker_cores": [
+        48,
+        50,
+        52,
+        54
+      ],
+      "buffer_bytes_requested": 0,
+      "connections": [
+        {
+          "stream": 0,
+          "local": [
+            "172.16.65.59",
+            36288
+          ],
+          "peer": [
+            "172.16.65.199",
+            29864
+          ],
+          "send_buffer_bytes": 87040,
+          "receive_buffer_bytes": 131072,
+          "tcp_nodelay": true
+        },
+        {
+          "stream": 1,
+          "local": [
+            "172.16.65.59",
+            36300
+          ],
+          "peer": [
+            "172.16.65.199",
+            29864
+          ],
+          "send_buffer_bytes": 87040,
+          "receive_buffer_bytes": 131072,
+          "tcp_nodelay": true
+        },
+        {
+          "stream": 2,
+          "local": [
+            "172.16.65.59",
+            36314
+          ],
+          "peer": [
+            "172.16.65.199",
+            29864
+          ],
+          "send_buffer_bytes": 87040,
+          "receive_buffer_bytes": 131072,
+          "tcp_nodelay": true
+        },
+        {
+          "stream": 3,
+          "local": [
+            "172.16.65.59",
+            36318
+          ],
+          "peer": [
+            "172.16.65.199",
+            29864
+          ],
+          "send_buffer_bytes": 87040,
+          "receive_buffer_bytes": 131072,
+          "tcp_nodelay": true
+        }
+      ]
+    }
+  },
+  "argv": [
+    "/lustre/fsw/coreai_devtech_all/noliu/hstu-rdma-study-20261203/transport_study/transport_compare.py",
+    "--resume",
+    "--out",
+    "/lustre/fsw/coreai_devtech_all/noliu/hstu-rdma-study-20261203/transport_study/run1/transport.jsonl"
+  ],
+  "job": "6782632",
+  "seed": 99,
+  "previous_runs": [],
+  "benchmark_version": "autotune-intraop1-v1",
+  "intraop_threads": 1,
+  "connections_after": {
+    "1": {
+      "transport": "tcp",
+      "streams": 1,
+      "chunk_bytes": 1048576,
+      "worker_cores": [
+        48
+      ],
+      "buffer_bytes_requested": 0,
+      "connections": [
+        {
+          "stream": 0,
+          "local": [
+            "172.16.65.59",
+            34616
+          ],
+          "peer": [
+            "172.16.65.199",
+            29861
+          ],
+          "send_buffer_bytes": 87040,
+          "receive_buffer_bytes": 6291456,
+          "tcp_nodelay": true
+        }
+      ]
+    },
+    "4": {
+      "transport": "tcp",
+      "streams": 4,
+      "chunk_bytes": 1048576,
+      "worker_cores": [
+        48,
+        50,
+        52,
+        54
+      ],
+      "buffer_bytes_requested": 0,
+      "connections": [
+        {
+          "stream": 0,
+          "local": [
+            "172.16.65.59",
+            36288
+          ],
+          "peer": [
+            "172.16.65.199",
+            29864
+          ],
+          "send_buffer_bytes": 87040,
+          "receive_buffer_bytes": 6291456,
+          "tcp_nodelay": true
+        },
+        {
+          "stream": 1,
+          "local": [
+            "172.16.65.59",
+            36300
+          ],
+          "peer": [
+            "172.16.65.199",
+            29864
+          ],
+          "send_buffer_bytes": 87040,
+          "receive_buffer_bytes": 6291456,
+          "tcp_nodelay": true
+        },
+        {
+          "stream": 2,
+          "local": [
+            "172.16.65.59",
+            36314
+          ],
+          "peer": [
+            "172.16.65.199",
+            29864
+          ],
+          "send_buffer_bytes": 87040,
+          "receive_buffer_bytes": 6291456,
+          "tcp_nodelay": true
+        },
+        {
+          "stream": 3,
+          "local": [
+            "172.16.65.59",
+            36318
+          ],
+          "peer": [
+            "172.16.65.199",
+            29864
+          ],
+          "send_buffer_bytes": 87040,
+          "receive_buffer_bytes": 6291456,
+          "tcp_nodelay": true
+        }
+      ]
+    }
+  },
+  "tcp_final": [
+    {
+      "servers": [],
+      "clients": {
+        "1": {
+          "transport": "tcp",
+          "streams": 1,
+          "chunk_bytes": 1048576,
+          "worker_cores": [
+            48
+          ],
+          "buffer_bytes_requested": 0,
+          "connections": [
+            {
+              "stream": 0,
+              "local": [
+                "172.16.65.59",
+                34616
+              ],
+              "peer": [
+                "172.16.65.199",
+                29861
+              ],
+              "send_buffer_bytes": 87040,
+              "receive_buffer_bytes": 6291456,
+              "tcp_nodelay": true
+            }
+          ]
+        },
+        "4": {
+          "transport": "tcp",
+          "streams": 4,
+          "chunk_bytes": 1048576,
+          "worker_cores": [
+            48,
+            50,
+            52,
+            54
+          ],
+          "buffer_bytes_requested": 0,
+          "connections": [
+            {
+              "stream": 0,
+              "local": [
+                "172.16.65.59",
+                36288
+              ],
+              "peer": [
+                "172.16.65.199",
+                29864
+              ],
+              "send_buffer_bytes": 87040,
+              "receive_buffer_bytes": 6291456,
+              "tcp_nodelay": true
+            },
+            {
+              "stream": 1,
+              "local": [
+                "172.16.65.59",
+                36300
+              ],
+              "peer": [
+                "172.16.65.199",
+                29864
+              ],
+              "send_buffer_bytes": 87040,
+              "receive_buffer_bytes": 6291456,
+              "tcp_nodelay": true
+            },
+            {
+              "stream": 2,
+              "local": [
+                "172.16.65.59",
+                36314
+              ],
+              "peer": [
+                "172.16.65.199",
+                29864
+              ],
+              "send_buffer_bytes": 87040,
+              "receive_buffer_bytes": 6291456,
+              "tcp_nodelay": true
+            },
+            {
+              "stream": 3,
+              "local": [
+                "172.16.65.59",
+                36318
+              ],
+              "peer": [
+                "172.16.65.199",
+                29864
+              ],
+              "send_buffer_bytes": 87040,
+              "receive_buffer_bytes": 6291456,
+              "tcp_nodelay": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "servers": [
+        {
+          "transport": "tcp",
+          "streams": 1,
+          "listen": [
+            "172.16.65.199",
+            29861
+          ],
+          "chunk_bytes": 1048576,
+          "worker_cores": [
+            48
+          ],
+          "buffer_bytes_requested": 0,
+          "connections": [
+            {
+              "stream": 0,
+              "local": [
+                "172.16.65.199",
+                29861
+              ],
+              "peer": [
+                "172.16.65.59",
+                34616
+              ],
+              "send_buffer_bytes": 87040,
+              "receive_buffer_bytes": 131072,
+              "tcp_nodelay": true
+            }
+          ]
+        },
+        {
+          "transport": "tcp",
+          "streams": 4,
+          "listen": [
+            "172.16.65.199",
+            29864
+          ],
+          "chunk_bytes": 1048576,
+          "worker_cores": [
+            48,
+            50,
+            52,
+            54
+          ],
+          "buffer_bytes_requested": 0,
+          "connections": [
+            {
+              "stream": 0,
+              "local": [
+                "172.16.65.199",
+                29864
+              ],
+              "peer": [
+                "172.16.65.59",
+                36288
+              ],
+              "send_buffer_bytes": 87040,
+              "receive_buffer_bytes": 131072,
+              "tcp_nodelay": true
+            },
+            {
+              "stream": 1,
+              "local": [
+                "172.16.65.199",
+                29864
+              ],
+              "peer": [
+                "172.16.65.59",
+                36300
+              ],
+              "send_buffer_bytes": 87040,
+              "receive_buffer_bytes": 131072,
+              "tcp_nodelay": true
+            },
+            {
+              "stream": 2,
+              "local": [
+                "172.16.65.199",
+                29864
+              ],
+              "peer": [
+                "172.16.65.59",
+                36314
+              ],
+              "send_buffer_bytes": 87040,
+              "receive_buffer_bytes": 131072,
+              "tcp_nodelay": true
+            },
+            {
+              "stream": 3,
+              "local": [
+                "172.16.65.199",
+                29864
+              ],
+              "peer": [
+                "172.16.65.59",
+                36318
+              ],
+              "send_buffer_bytes": 87040,
+              "receive_buffer_bytes": 131072,
+              "tcp_nodelay": true
+            }
+          ]
+        }
+      ],
+      "clients": {}
+    }
+  ]
+}
