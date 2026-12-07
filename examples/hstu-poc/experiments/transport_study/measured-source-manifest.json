@@ -1,0 +1,66 @@
+{
+  "base_commit": "818c92565f68b0f7251e165f57da7c8443125bc9",
+  "benchmark_version": "autotune-intraop1-v1",
+  "measurement_sources": [
+    {
+      "path": "native/bindings.cpp",
+      "sha256": "40e69144717b1927ec70f79acdd42ba0b21a60ab8407a76454d58012d656e9e1"
+    },
+    {
+      "path": "native/gin_kv.cu",
+      "sha256": "7f0a9646c53f8c01fe969a5632aa960e0a1d1847a7e1265511263d1b1e23cb79"
+    },
+    {
+      "path": "native/gin_kv.h",
+      "sha256": "f748b6822f587311603de616379df6ba90f963253ca151cbcc7a2ab9e39243bd"
+    },
+    {
+      "path": "native/kvutil.cu",
+      "sha256": "f6145c9501af337e8bc73c20516febab0be1ae3a4348bba228683e4e3f3de8e1"
+    },
+    {
+      "path": "native/kvutil.h",
+      "sha256": "3916a8e9ba795058f26f6fbd85720cd63a92025f55630c4578e28479e5eda4aa"
+    },
+    {
+      "path": "native/raw_gdaki.cu",
+      "sha256": "afaa282fd0872b474a0325dd5d9dea8b86b258b2f79c2b97138e6699d99e477d"
+    },
+    {
+      "path": "native/raw_gdaki.h",
+      "sha256": "c462513da2d257f8c70f916b6eb96eea5adaa719f749ba9ab6e605a017b0190d"
+    },
+    {
+      "path": "native/verbs_kv.cpp",
+      "sha256": "7fb1f929f05a3fa4c432f0fea52b1de7c5c66f73b652d239b85045a6795457da"
+    },
+    {
+      "path": "native/verbs_kv.h",
+      "sha256": "24f5d557e770c3a6983679a4ad41175d97a4044ba1aaaf170a2e59fe4d29f1c4"
+    },
+    {
+      "path": "plans.py",
+      "sha256": "2a750f86eb6833175b776ab760e6df6c04d3c0284faa6602673f8c8e8e9e3cbe"
+    },
+    {
+      "path": "runtime.py",
+      "sha256": "f0c63584599b85032d3b53eeb609d88dab211acff1377b66f79c31730f254f0a"
+    },
+    {
+      "path": "tcp_transport.py",
+      "sha256": "73b62144377537c10d590a0c73d377ce20526ee15f1f556cf2c483bc237c6b69"
+    },
+    {
+      "path": "test_tcp_transport.py",
+      "sha256": "d2a7488ae49e3c0704da984945abe11512d79be14fda4ac52a8cde72d82a7bee"
+    },
+    {
+      "path": "transport_compare.py",
+      "sha256": "5c62e39a08eede1ee225d3d3ebe713d27bac08ed06c6e09072319e286d95f148"
+    }
+  ],
+  "packaging_changes": {
+    "analyze.py": "report references rebased to repository paths; same audit and statistics",
+    "README.md/run-eos.sh": "new packaging and launcher; launcher syntax checked, not GPU-rerun"
+  }
+}

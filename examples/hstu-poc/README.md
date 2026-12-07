@@ -1,5 +1,7 @@
 # hstu-poc: HSTU inference with remote KV over RDMA (POC)
 
+**完整中文实验汇总（2026-12-07）：** [普通网络/RDMA对照、单网卡复现、双网卡和调度的全部结果](docs/rdma-all-results.zh.md)，含原始数据、CSV、曲线和复现方法。
+
 **Follow-up (2026-12-03):** [Topology-aware multi-NIC fetch and mixed-request scheduling](docs/rdma-extensions-results.md), with code, raw measurements and reproduction commands. Multi-NIC extends the original one-NIC resource rules.
 
 **Status (2026-11-25):** P0–P6 built and measured on Eos; final report in `docs/results.md` (copy of `/lustre/fsw/coreai_devtech_all/junyiq/hstu-kv-rdma/docs/results.md`), speed-of-light analysis and request timelines in `docs/sol.md`, code walkthrough of the per-tile waits in `docs/per-tile-walkthrough.md`; raw GDAKI per-tile on a single stream (its own campaign) in `docs/raw-single-stream.md`; plan in the study doc §10. P7 (hybrid fetch + recompute) not started.
